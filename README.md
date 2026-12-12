@@ -31,10 +31,6 @@ xattr -dr com.apple.quarantine /Applications/ViaDNS.app
 open /Applications/ViaDNS.app
 ```
 
-### Homebrew (Tap Cask)
-
-Ready-to-use cask is in [`packaging/homebrew/Casks/viadns.rb`](packaging/homebrew/Casks/viadns.rb) for a `homebrew-tap` repo (`brew install --cask batuhankas/tap/viadns`).
-
 ---
 
 ## Build from Source (optional)
@@ -92,13 +88,3 @@ Click the **shield icon** in the top menu bar → hit **Play**.
 - Beats **DNS poisoning** and **SNI/DPI blocks**.
 - Does **not** bypass hard **IP-level blocks** (you need a VPN/tunnel for those).
 - Works with apps that follow macOS system proxy settings (Safari, Chrome, Discord, etc.).
-
----
-
-## Dev Checks
-
-```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-```
