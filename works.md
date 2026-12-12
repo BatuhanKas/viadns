@@ -4,17 +4,31 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Current Status
 
-- **Active Phase:** Part 2 complete — ready to start Part 3 (macOS integration)
+- **Active Phase:** Part 3 complete — ready to start Part 4 (diagnostics & tuning)
 - **Toolchain:** Rust `1.100.1` (`stable-aarch64-apple-darwin`)
 
 ## Roadmap
 
 - [x] **Part 1:** Encrypted DNS core (DoH pool, TTL cache, UDP/TCP server, CLI)
 - [x] **Part 2:** Local DPI/SNI bypass proxy (TLS `ClientHello` fragmentation + selective domain routing)
-- [ ] **Part 3:** macOS integration (`networksetup` auto-configure/restore, `launchd` service)
+- [x] **Part 3:** macOS integration (`networksetup` auto-configure/restore, `launchd` service)
 - [ ] **Part 4:** Diagnostics & tuning (`doctor`/`bench` commands, adaptive upstream health, Discord UDP/voice check)
 
 ## Log
+
+### 2026-12-13 — Part 3: macOS Integration
+
+- Implemented `src/macos.rs`:
+  - Active network service auto-detection (`resolve_service_name`).
+  - RAII `ProxyGuard` that snapshots the previous HTTPS proxy state via `networksetup`, enables `viadns`, and restores the exact prior state on graceful shutdown or drop.
+  - Pure parsers for `networksetup -listallnetworkservices` and `-getsecurewebproxy` with unit tests.
+- Implemented `src/launchd.rs`:
+  - Generates, installs, unloads, removes, and inspects `~/Library/LaunchAgents/com.viadns.agent.plist` via `launchctl bootstrap` / `bootout` / `print`.
+  - Unit test verifying XML plist generation and arguments.
+- Updated `src/main.rs`:
+  - Added `--system-proxy` and `--service` flags for automatic proxy enable/restore during runtime.
+  - Added CLI subcommands: `proxy-on`, `proxy-off`, `service install`, `service uninstall`, `service status`.
+- Verified `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (9/9 passed), release build, and `viadns service status`.
 
 ### 2026-12-13 — Part 2: Local DPI/SNI Bypass Proxy
 
