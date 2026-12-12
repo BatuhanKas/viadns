@@ -1,6 +1,8 @@
 mod cache;
 mod config;
 mod dpi;
+mod launchd;
+mod macos;
 mod proxy;
 mod server;
 mod upstream;
@@ -10,13 +12,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use crate::cache::DnsCache;
 use crate::config::{Config, ProxyConfig};
 use crate::dpi::DomainMatcher;
+use crate::macos::ProxyGuard;
 use crate::proxy::ProxyServer;
 use crate::server::DnsServer;
 use crate::upstream::DohPool;
@@ -27,6 +30,9 @@ use crate::upstream::DohPool;
     about = "Ultra-fast local encrypted DNS resolver and DPI bypass proxy for macOS"
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+
     /// Local UDP/TCP DNS listen address
     #[arg(short, long, default_value = "127.0.0.1:1053")]
     listen: SocketAddr,
@@ -62,6 +68,51 @@ struct Cli {
     /// Extra domain suffixes to apply DPI bypass to (can be passed multiple times)
     #[arg(long)]
     bypass_domain: Vec<String>,
+
+    /// Automatically configure and restore macOS system HTTPS proxy while running
+    #[arg(long, default_value_t = false)]
+    system_proxy: bool,
+
+    /// Explicit macOS network service name (e.g. Wi-Fi); auto-detected if omitted
+    #[arg(long)]
+    service: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Enable macOS system HTTPS proxy pointing to viadns
+    ProxyOn {
+        #[arg(long)]
+        service: Option<String>,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
+    },
+    /// Disable macOS system HTTPS proxy
+    ProxyOff {
+        #[arg(long)]
+        service: Option<String>,
+    },
+    /// Manage the macOS launchd background agent
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceAction {
+    /// Install and start ~/Library/LaunchAgents/com.viadns.agent.plist
+    Install {
+        /// Extra arguments forwarded to viadns (pass after --)
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Stop and remove the launchd agent
+    Uninstall,
+    /// Print launchd agent installation and runtime status
+    Status,
 }
 
 #[tokio::main]
@@ -70,6 +121,11 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let cli = Cli::parse();
+
+    if let Some(cmd) = cli.command {
+        return handle_command(cmd);
+    }
+
     let upstreams = if cli.upstream.is_empty() {
         Config::default_upstreams()
     } else {
@@ -103,7 +159,20 @@ async fn main() -> Result<()> {
     let cache = Arc::new(DnsCache::new(cfg.cache_capacity, cfg.min_ttl, cfg.max_ttl));
     let dns_server = DnsServer::new(cfg.listen_addr, Arc::clone(&pool), Arc::clone(&cache));
 
-    if let Some(proxy_cfg) = cfg.proxy {
+    let mut proxy_guard = if cli.system_proxy {
+        if let Some(proxy_cfg) = &cfg.proxy {
+            let service = macos::resolve_service_name(cli.service.as_deref())?;
+            let host = proxy_cfg.listen_addr.ip().to_string();
+            let port = proxy_cfg.listen_addr.port();
+            Some(ProxyGuard::enable(&service, &host, port)?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let result = if let Some(proxy_cfg) = cfg.proxy {
         let matcher = Arc::new(DomainMatcher::new(
             proxy_cfg.bypass_all,
             proxy_cfg.bypass_domains,
@@ -126,5 +195,48 @@ async fn main() -> Result<()> {
         }
     } else {
         dns_server.run().await
+    };
+
+    if let Some(guard) = proxy_guard.as_mut() {
+        guard.restore();
+    }
+
+    result
+}
+
+fn handle_command(cmd: Commands) -> Result<()> {
+    match cmd {
+        Commands::ProxyOn {
+            service,
+            host,
+            port,
+        } => {
+            let name = macos::resolve_service_name(service.as_deref())?;
+            macos::set_secure_web_proxy(&name, &host, port)?;
+            info!(service = %name, %host, port, "enabled macOS system HTTPS proxy");
+            Ok(())
+        }
+        Commands::ProxyOff { service } => {
+            let name = macos::resolve_service_name(service.as_deref())?;
+            macos::disable_secure_web_proxy(&name)?;
+            info!(service = %name, "disabled macOS system HTTPS proxy");
+            Ok(())
+        }
+        Commands::Service { action } => match action {
+            ServiceAction::Install { args } => {
+                let path = launchd::install(&args)?;
+                info!(plist = %path.display(), "installed and loaded launchd agent");
+                Ok(())
+            }
+            ServiceAction::Uninstall => {
+                launchd::uninstall()?;
+                info!("uninstalled launchd agent");
+                Ok(())
+            }
+            ServiceAction::Status => {
+                println!("{}", launchd::status()?);
+                Ok(())
+            }
+        },
     }
 }
