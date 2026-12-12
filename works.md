@@ -16,6 +16,12 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-13 — Enable Global DPI Bypass by Default
+
+- Changed DPI bypass default from selective domain list (`discord.com` only) to global (`bypass_all = true`) so all DNS/SNI-blocked sites (e.g., Roblox, Discord, etc.) work out of the box.
+- Replaced `--bypass-all` flag with `--selective` for users who want domain-list-only mode.
+- Verified live across blocked and normal sites (`discord.com` 200 in 0.169s, `www.roblox.com` 200, `github.com` 200, `google.com` 301, `youtube.com` 301, `example.com` 200).
+
 ### 2026-12-13 — Part 4: Diagnostics & Tuning
 
 - Implemented `src/diagnostics.rs`:

@@ -50,8 +50,8 @@ cargo run --release -- --system-proxy
 - `--listen <addr>` — Local DNS UDP/TCP address (default: `127.0.0.1:1053`)
 - `--proxy-listen <addr>` — Local DPI proxy address (default: `127.0.0.1:8080`)
 - `--no-proxy` — Run DNS resolver only
-- `--bypass-all` — Apply TLS fragmentation to all proxied domains
-- `--bypass-domain <domain>` — Add an extra domain suffix to the bypass list (repeatable)
+- `--selective` — Restrict TLS fragmentation to the built-in/custom bypass domain list instead of all domains
+- `--bypass-domain <domain>` — Add an extra domain suffix when `--selective` is enabled (repeatable)
 - `--upstream <url>` — Override default DoH upstream URLs (repeatable)
 - `--system-proxy` — Auto-enable macOS HTTPS proxy and restore it on exit
 - `--service <name>` — Explicit macOS network service name (e.g. `Wi-Fi`)
