@@ -1,5 +1,6 @@
 mod cache;
 mod config;
+mod diagnostics;
 mod dpi;
 mod launchd;
 mod macos;
@@ -99,6 +100,17 @@ enum Commands {
         #[command(subcommand)]
         action: ServiceAction,
     },
+    /// Run DoH, Discord DPI bypass, UDP/STUN, and macOS diagnostics
+    Doctor,
+    /// Benchmark DoH upstream latency (warm steady-state RTT)
+    Bench {
+        /// Domain to resolve during the benchmark
+        #[arg(long, default_value = "discord.com")]
+        domain: String,
+        /// Number of measured rounds per upstream
+        #[arg(long, default_value_t = 5)]
+        rounds: usize,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -122,15 +134,15 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
-    if let Some(cmd) = cli.command {
-        return handle_command(cmd);
-    }
-
     let upstreams = if cli.upstream.is_empty() {
         Config::default_upstreams()
     } else {
         cli.upstream
     };
+
+    if let Some(cmd) = cli.command {
+        return handle_command(cmd, &upstreams, cli.dpi_chunk_size).await;
+    }
 
     let proxy = if cli.no_proxy {
         None
@@ -204,7 +216,7 @@ async fn main() -> Result<()> {
     result
 }
 
-fn handle_command(cmd: Commands) -> Result<()> {
+async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usize) -> Result<()> {
     match cmd {
         Commands::ProxyOn {
             service,
@@ -238,5 +250,9 @@ fn handle_command(cmd: Commands) -> Result<()> {
                 Ok(())
             }
         },
+        Commands::Doctor => diagnostics::run_doctor(upstreams, dpi_chunk_size).await,
+        Commands::Bench { domain, rounds } => {
+            diagnostics::run_bench(upstreams, &domain, rounds).await
+        }
     }
 }
