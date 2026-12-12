@@ -16,6 +16,10 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-13 — Release v1.0.1
+
+- Bumped version to `1.0.1` to publish the release bundle with the custom `AppIcon.icns`, cleaned `README.md`, and removed `packaging/homebrew/`.
+
 ### 2026-12-13 — App Icon & Cleanup
 
 - Added custom macOS app icon (`assets/icon.png` + `assets/AppIcon.icns`) — dark squircle with emerald-to-cyan split V-shield and passing signal line.
