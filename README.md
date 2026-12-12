@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/icon.png" alt="viadns icon" width="128" />
-</p>
-
 # viadns
 
 **Bypass ISP blocks (Discord, Roblox, etc.) on macOS. Written in Rust.**
