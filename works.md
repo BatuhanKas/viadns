@@ -16,6 +16,14 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-13 — Release v1.0.0 Packaging
+
+- Bumped version to `1.0.0` in `Cargo.toml` and `macos-app/scripts/bundle.sh`.
+- Added `.github/workflows/release.yml` to build, test, bundle `ViaDNS.app`, and publish `ViaDNS-macos-arm64.zip`, `viadns-cli-macos-arm64.tar.gz`, and `SHA256SUMS.txt` on `v*` tags.
+- Added `scripts/install.sh` one-line macOS installer (downloads latest release, installs to `/Applications`, clears quarantine, launches menu bar app).
+- Added `packaging/homebrew/Casks/viadns.rb` Homebrew Cask definition ready for a tap repository.
+- Updated `README.md` with one-line install, manual download, and Homebrew instructions.
+
 ### 2026-12-13 — SwiftUI Menu Bar App
 
 - Added native macOS SwiftUI Menu Bar app under `macos-app/` using SwiftPM (`.macOS(.v14)`):

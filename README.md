@@ -1,6 +1,6 @@
 # viadns
 
-**Bypass ISP blocks (Discord, Roblox, etc.) on macOS. No VPN. Fast.**
+**Bypass ISP blocks (Discord, Roblox, etc.) on macOS. Written in Rust.**
 
 Encrypted DNS + TLS SNI fragmentation in one tiny Rust binary, with an optional macOS menu bar app.
 
@@ -14,7 +14,30 @@ Encrypted DNS + TLS SNI fragmentation in one tiny Rust binary, with an optional 
 
 ---
 
-## Quick Start (3 steps)
+## Install (1 Command — macOS Apple Silicon)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/BatuhanKas/viadns/main/scripts/install.sh | bash
+```
+
+That downloads `ViaDNS.app`, installs it to `/Applications`, clears Gatekeeper quarantine, and opens it right into your **top menu bar**. Click the **shield icon** → hit **Play**.
+
+### Manual Download (GitHub Releases)
+
+Download `ViaDNS-macos-arm64.zip` from [Releases](https://github.com/BatuhanKas/viadns/releases/latest), unzip, move `ViaDNS.app` to `/Applications`, and run once if macOS warns:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/ViaDNS.app
+open /Applications/ViaDNS.app
+```
+
+### Homebrew (Tap Cask)
+
+Ready-to-use cask is in [`packaging/homebrew/Casks/viadns.rb`](packaging/homebrew/Casks/viadns.rb) for a `homebrew-tap` repo (`brew install --cask batuhankas/tap/viadns`).
+
+---
+
+## Build from Source (optional)
 
 ```bash
 # 1. Build
@@ -28,9 +51,7 @@ cargo build --release
 
 > Uses **DoH** (`1.1.1.1`, `1.0.0.1`, `9.9.9.9`, `8.8.8.8`) + **TLS record-layer splitting** for all HTTPS sites by default.
 
----
-
-## Menu Bar App (optional)
+### Build Menu Bar App from Source
 
 Don't want a terminal window? Build the SwiftUI app:
 
@@ -66,7 +87,7 @@ Click the **shield icon** in the top menu bar → hit **Play**.
 
 ---
 
-## Limits (honest)
+## Limits
 
 - Beats **DNS poisoning** and **SNI/DPI blocks**.
 - Does **not** bypass hard **IP-level blocks** (you need a VPN/tunnel for those).
