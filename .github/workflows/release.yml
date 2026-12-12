@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release CLI
+        run: cargo build --release
+
+      - name: Run Rust checks
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Bundle SwiftUI ViaDNS.app
+        run: |
+          chmod +x macos-app/scripts/bundle.sh
+          ./macos-app/scripts/bundle.sh
+
+      - name: Package release artifacts
+        run: |
+          mkdir -p release-dist
+          ditto -c -k --keepParent macos-app/dist/ViaDNS.app release-dist/ViaDNS-macos-arm64.zip
+          tar -czf release-dist/viadns-cli-macos-arm64.tar.gz -C target/release viadns
+          (cd release-dist && shasum -a 256 * > SHA256SUMS.txt)
+          cat release-dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-dist/*
+          generate_release_notes: true
