@@ -4,7 +4,7 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Current Status
 
-- **Active Phase:** Part 3 complete — ready to start Part 4 (diagnostics & tuning)
+- **Active Phase:** Parts 1–4 complete — ready for final code walkthrough and daily testing
 - **Toolchain:** Rust `1.100.1` (`stable-aarch64-apple-darwin`)
 
 ## Roadmap
@@ -12,9 +12,21 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 - [x] **Part 1:** Encrypted DNS core (DoH pool, TTL cache, UDP/TCP server, CLI)
 - [x] **Part 2:** Local DPI/SNI bypass proxy (TLS `ClientHello` fragmentation + selective domain routing)
 - [x] **Part 3:** macOS integration (`networksetup` auto-configure/restore, `launchd` service)
-- [ ] **Part 4:** Diagnostics & tuning (`doctor`/`bench` commands, adaptive upstream health, Discord UDP/voice check)
+- [x] **Part 4:** Diagnostics & tuning (`doctor`/`bench` commands, adaptive upstream health, Discord UDP/voice check)
 
 ## Log
+
+### 2026-12-13 — Part 4: Diagnostics & Tuning
+
+- Implemented `src/diagnostics.rs`:
+  - `run_bench`: warm-up + steady-state RTT benchmark (`min`/`avg`/`max`, `OK/ERR`) sorted fastest-first across all configured DoH upstreams.
+  - `run_doctor`: checks all DoH upstreams, compares plain vs TLS record-layer split `ClientHello` against `discord.com:443`, probes outbound UDP via RFC 5389 STUN Binding Request (`stun.l.google.com:19302`), and reports macOS network service / proxy / `launchd` status.
+  - Unit tests for latency summarization and DNS query wire encoding.
+- Wired `viadns doctor` and `viadns bench [--domain] [--rounds]` subcommands in `src/main.rs`.
+- Live verification on Turkey ISP:
+  - `doctor`: all 4 DoH upstreams `[OK]`; plain TLS to `discord.com:443` reset (`os error 54`); split TLS bypassed DPI (`31.6 ms`); STUN UDP `[OK]` (`63.1 ms`).
+  - `bench` (`discord.com`, 5 warm rounds): `1.0.0.1` fastest (`min 9.5 ms`, `avg 13.9 ms`, `5/0`).
+- Passed `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` (12/12 passed).
 
 ### 2026-12-13 — Part 3: macOS Integration
 
