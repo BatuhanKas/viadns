@@ -1,0 +1,43 @@
+# Work Log
+
+Chronological record of completed work, key decisions, and upcoming tasks for `viadns`.
+
+## Current Status
+
+- **Active Phase:** Part 1 complete — ready to start Part 2 (DPI/SNI bypass proxy)
+- **Toolchain:** Rust `1.100.1` (`stable-aarch64-apple-darwin`)
+
+## Roadmap
+
+- [x] **Part 1:** Encrypted DNS core (DoH pool, TTL cache, UDP/TCP server, CLI)
+- [ ] **Part 2:** Local DPI/SNI bypass proxy (TLS `ClientHello` fragmentation + selective domain routing)
+- [ ] **Part 3:** macOS integration (`networksetup` auto-configure/restore, `launchd` service)
+- [ ] **Part 4:** Diagnostics & tuning (`doctor`/`bench` commands, adaptive upstream health, Discord UDP/voice check)
+
+## Log
+
+### 2026-12-12 — Project Rules & Repository Hygiene
+
+- Added `AGENTS.md` with project overview, scope, language policy (English-only), and key commands.
+- Added AGY rules under `.agents/rules/`:
+  - `01-code-quality.md` (no AI slop/spaghetti, minimal high-value comments)
+  - `02-work-tracking.md` (`works.md` maintenance)
+  - `03-rust-standards.md` (idiomatic Rust, `rustfmt`, `clippy`)
+  - `04-git-commits.md` (small, frequent, atomic commits)
+- Added `.gitignore` tailored for Rust binary crates and macOS.
+- Created this `works.md` tracker.
+
+### 2026-12-12 — Part 1: Encrypted DNS Core
+
+- Installed Rust toolchain (`1.100.1`) via `rustup`.
+- Scaffolded `viadns` crate with `tokio`, `reqwest` (`rustls` + HTTP/2), `hickory-proto`, `clap`, `tracing`, and `anyhow`.
+- Implemented modules:
+  - `src/config.rs` — default IP-based DoH upstreams (`1.1.1.1`, `1.0.0.1`, `9.9.9.9`, `8.8.8.8`) to avoid bootstrap poisoning.
+  - `src/upstream.rs` — HTTP/2 pooled DoH client with EWMA latency tracking and automatic failover.
+  - `src/cache.rs` — in-memory TTL-aware cache that rewrites query IDs and decrements record TTLs on hit.
+  - `src/server.rs` — concurrent UDP and TCP local DNS server with graceful `Ctrl+C` shutdown.
+  - `src/main.rs` — CLI configuration (`--listen`, `--upstream`, `--timeout-ms`, `--cache-size`).
+- Changed default listen address from `127.0.0.1:5353` to `127.0.0.1:1053` because port `5353` is occupied by macOS mDNSResponder/Bonjour.
+- Verified with release build (`target/release/viadns`, 4.5 MB stripped) and live `dig` checks:
+  - `example.com` cold DoH miss (`1.1.1.1`): `115 ms`; warm cache hit: `30 µs` (`0 msec`).
+  - `discord.com` UDP miss (`1.0.0.1`): resolved 5 valid IPs; TCP cache hit: `33 µs` (`0 msec`).
