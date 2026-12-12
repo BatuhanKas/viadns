@@ -19,7 +19,14 @@ pub struct ProxyGuard {
 
 impl ProxyGuard {
     pub fn enable(service: &str, host: &str, port: u16) -> Result<Self> {
-        let previous = get_secure_web_proxy(service)?;
+        let mut previous = get_secure_web_proxy(service)?;
+        // Never snapshot our own proxy endpoint as the restore target,
+        // otherwise stopping viadns leaves macOS pointing at a closed port.
+        if should_disable_on_restore(&previous, host, port) {
+            previous.enabled = false;
+            previous.server.clear();
+            previous.port = 0;
+        }
         set_secure_web_proxy(service, host, port)?;
         info!(service, host, port, "enabled macOS system HTTPS proxy");
         Ok(Self {
@@ -92,6 +99,10 @@ pub fn set_secure_web_proxy(service: &str, host: &str, port: u16) -> Result<()> 
 pub fn disable_secure_web_proxy(service: &str) -> Result<()> {
     run_networksetup(&["-setsecurewebproxystate", service, "off"])?;
     Ok(())
+}
+
+fn should_disable_on_restore(state: &SecureWebProxyState, host: &str, port: u16) -> bool {
+    !state.enabled || (state.server == host && state.port == port)
 }
 
 fn restore_secure_web_proxy(service: &str, state: &SecureWebProxyState) -> Result<()> {
@@ -178,6 +189,23 @@ Wi-Fi
 Ethernet
 ";
         assert_eq!(parse_network_services(sample), vec!["Wi-Fi", "Ethernet"]);
+    }
+
+    #[test]
+    fn avoids_restoring_own_proxy_endpoint() {
+        let own = SecureWebProxyState {
+            enabled: true,
+            server: "127.0.0.1".to_string(),
+            port: 8080,
+        };
+        assert!(should_disable_on_restore(&own, "127.0.0.1", 8080));
+
+        let other = SecureWebProxyState {
+            enabled: true,
+            server: "10.0.0.1".to_string(),
+            port: 3128,
+        };
+        assert!(!should_disable_on_restore(&other, "127.0.0.1", 8080));
     }
 
     #[test]
