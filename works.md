@@ -16,6 +16,15 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-13 — SwiftUI Menu Bar App
+
+- Added native macOS SwiftUI Menu Bar app under `macos-app/` using SwiftPM (`.macOS(.v14)`):
+  - `Package.swift` and `Sources/ViaDNSApp/ViaDNSApp.swift` (`MenuBarExtra` `.window` style, accessory activation policy).
+  - `Sources/ViaDNSApp/ViaDNSViewModel.swift` (Swift 6 strict-concurrency compliant controller managing `viadns` lifecycle with `SIGINT` graceful stop, `UserDefaults` persistence, `doctor`/`bench`, `launchd` install/uninstall, manual `proxy-off`, and live rolling logs).
+  - `Sources/ViaDNSApp/ContentView.swift` (status hero card, segmented tabs: `Control`, `Settings`, `Diagnostics`, `Logs`).
+  - `scripts/bundle.sh` (packages release `ViaDNSApp` + embedded `viadns` binary into `macos-app/dist/ViaDNS.app`).
+- Verified release build in `2.07s` (`ViaDNS` 585 KB + embedded `viadns` 4.7 MB).
+
 ### 2026-12-13 — Enable Global DPI Bypass by Default
 
 - Changed DPI bypass default from selective domain list (`discord.com` only) to global (`bypass_all = true`) so all DNS/SNI-blocked sites (e.g., Roblox, Discord, etc.) work out of the box.

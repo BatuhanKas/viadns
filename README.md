@@ -56,6 +56,16 @@ cargo run --release -- --system-proxy
 - `--system-proxy` — Auto-enable macOS HTTPS proxy and restore it on exit
 - `--service <name>` — Explicit macOS network service name (e.g. `Wi-Fi`)
 
+## macOS Menu Bar App (SwiftUI)
+
+Build and launch the self-contained menu bar app (`ViaDNS.app` embeds the release `viadns` binary):
+
+```bash
+cargo build --release
+./macos-app/scripts/bundle.sh
+open macos-app/dist/ViaDNS.app
+```
+
 ## Development Checks
 
 ```bash
