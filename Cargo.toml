@@ -1,0 +1,20 @@
+[package]
+name = "viadns"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-fast local encrypted DNS resolver for macOS"
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+hickory-proto = "0.24"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
+tokio = { version = "1.41", features = ["macros", "rt-multi-thread", "net", "signal", "time", "io-util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
