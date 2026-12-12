@@ -62,11 +62,11 @@ struct Cli {
     #[arg(long, default_value_t = 3)]
     dpi_chunk_size: usize,
 
-    /// Apply TLS fragmentation to all proxied domains instead of only the bypass list
+    /// Restrict TLS fragmentation to the built-in/custom bypass domain list only
     #[arg(long, default_value_t = false)]
-    bypass_all: bool,
+    selective: bool,
 
-    /// Extra domain suffixes to apply DPI bypass to (can be passed multiple times)
+    /// Extra domain suffixes to include when --selective is enabled (repeatable)
     #[arg(long)]
     bypass_domain: Vec<String>,
 
@@ -152,7 +152,7 @@ async fn main() -> Result<()> {
         Some(ProxyConfig {
             listen_addr: cli.proxy_listen,
             chunk_size: cli.dpi_chunk_size.max(1),
-            bypass_all: cli.bypass_all,
+            bypass_all: !cli.selective,
             bypass_domains: domains,
         })
     };
