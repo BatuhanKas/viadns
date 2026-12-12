@@ -1,0 +1,301 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+enum AppTab: String, CaseIterable, Identifiable {
+    case control = "Control"
+    case settings = "Settings"
+    case diagnostics = "Diagnostics"
+    case logs = "Logs"
+
+    var id: String { rawValue }
+}
+
+@MainActor
+final class ViaDNSViewModel: ObservableObject {
+    @Published var selectedTab: AppTab = .control
+    @Published var isRunning = false
+    @Published var isBusy = false
+    @Published var isServiceInstalled = false
+    @Published var serviceStatusText = "Not installed"
+    @Published var diagnosticOutput = "Run Doctor or Benchmark to inspect DoH latency, DPI bypass, and UDP health."
+    @Published var logs: [String] = []
+    @Published var lastError: String?
+
+    @AppStorage("autoSystemProxy") var autoSystemProxy = true
+    @AppStorage("globalBypass") var globalBypass = true
+    @AppStorage("dnsListen") var dnsListen = "127.0.0.1:1053"
+    @AppStorage("proxyListen") var proxyListen = "127.0.0.1:8080"
+    @AppStorage("chunkSize") var chunkSize = 3
+    @AppStorage("extraDomains") var extraDomains = ""
+    @AppStorage("binaryPath") var binaryPath = ""
+
+    private var daemonProcess: Process?
+    private var outputPipe: Pipe?
+    private let maxLogLines = 100
+
+    init() {
+        if binaryPath.isEmpty {
+            binaryPath = Self.detectDefaultBinaryPath()
+        }
+        refreshServiceStatus()
+    }
+
+    var resolvedBinaryURL: URL? {
+        let candidate = binaryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !candidate.isEmpty, FileManager.default.isExecutableFile(atPath: candidate) {
+            return URL(fileURLWithPath: candidate)
+        }
+        let fallback = Self.detectDefaultBinaryPath()
+        if !fallback.isEmpty, FileManager.default.isExecutableFile(atPath: fallback) {
+            return URL(fileURLWithPath: fallback)
+        }
+        return nil
+    }
+
+    func toggleDaemon() {
+        if isRunning {
+            stopDaemon()
+        } else {
+            startDaemon()
+        }
+    }
+
+    func buildDaemonArgs() -> [String] {
+        var args = [
+            "--listen", dnsListen.trimmingCharacters(in: .whitespacesAndNewlines),
+            "--proxy-listen", proxyListen.trimmingCharacters(in: .whitespacesAndNewlines),
+            "--dpi-chunk-size", String(max(1, chunkSize)),
+        ]
+        if autoSystemProxy {
+            args.append("--system-proxy")
+        }
+        if !globalBypass {
+            args.append("--selective")
+            let domains = extraDomains
+                .split(whereSeparator: { $0 == "," || $0 == "\n" || $0 == " " })
+                .map { String($0).trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            for domain in domains {
+                args.append(contentsOf: ["--bypass-domain", domain])
+            }
+        }
+        return args
+    }
+
+    func startDaemon() {
+        guard !isRunning else { return }
+        guard let binary = resolvedBinaryURL else {
+            lastError = "viadns binary not found. Set its path in Settings."
+            return
+        }
+
+        lastError = nil
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = binary
+        process.arguments = buildDaemonArgs()
+        process.standardOutput = pipe
+        process.standardError = pipe
+
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            let lines = text
+                .split(separator: "\n", omittingEmptySubsequences: true)
+                .map(String.init)
+            Task { @MainActor [weak self] in
+                self?.appendLogs(lines)
+            }
+        }
+
+        process.terminationHandler = { [weak self] proc in
+            let code = proc.terminationStatus
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.outputPipe?.fileHandleForReading.readabilityHandler = nil
+                self.outputPipe = nil
+                self.daemonProcess = nil
+                self.isRunning = false
+                if code != 0 && code != 15 && code != 2 {
+                    self.lastError = "viadns exited with code \(code)."
+                }
+                self.appendLogs(["[app] viadns stopped (code \(code))"])
+            }
+        }
+
+        do {
+            try process.run()
+            daemonProcess = process
+            outputPipe = pipe
+            isRunning = true
+            appendLogs(["[app] started: \(binary.lastPathComponent) \(buildDaemonArgs().joined(separator: " "))"])
+        } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            lastError = "Failed to start viadns: \(error.localizedDescription)"
+        }
+    }
+
+    func stopDaemon() {
+        guard let process = daemonProcess, process.isRunning else {
+            isRunning = false
+            return
+        }
+        // SIGINT triggers viadns ProxyGuard restore before exiting.
+        kill(process.processIdentifier, SIGINT)
+    }
+
+    func restoreSystemProxy() {
+        runOneShot(args: ["proxy-off"], label: "Restoring system HTTPS proxy…")
+    }
+
+    func runDoctor() {
+        selectedTab = .diagnostics
+        runOneShot(args: ["doctor"], label: "Running diagnostics…", writeToDiagnostics: true)
+    }
+
+    func runBench() {
+        selectedTab = .diagnostics
+        runOneShot(args: ["bench", "--rounds", "5"], label: "Benchmarking DoH upstreams…", writeToDiagnostics: true)
+    }
+
+    func installService() {
+        var args = ["service", "install", "--"]
+        args.append(contentsOf: buildDaemonArgs())
+        runOneShot(args: args, label: "Installing launchd agent…") { [weak self] _ in
+            self?.refreshServiceStatus()
+        }
+    }
+
+    func uninstallService() {
+        runOneShot(args: ["service", "uninstall"], label: "Removing launchd agent…") { [weak self] _ in
+            self?.refreshServiceStatus()
+        }
+    }
+
+    func refreshServiceStatus() {
+        guard let binary = resolvedBinaryURL else {
+            isServiceInstalled = false
+            serviceStatusText = "Binary missing"
+            return
+        }
+        Task.detached {
+            let output = Self.executeSync(binary: binary, args: ["service", "status"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isServiceInstalled = output.contains("installed=true")
+                if output.contains("state=loaded") {
+                    self.serviceStatusText = "Active"
+                } else if self.isServiceInstalled {
+                    self.serviceStatusText = "Installed"
+                } else {
+                    self.serviceStatusText = "Not installed"
+                }
+            }
+        }
+    }
+
+    func clearLogs() {
+        logs.removeAll()
+    }
+
+    func chooseBinary() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.title = "Select viadns Binary"
+        if panel.runModal() == .OK, let url = panel.url {
+            binaryPath = url.path
+            lastError = nil
+            refreshServiceStatus()
+        }
+    }
+
+    func quitApp() {
+        stopDaemon()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func runOneShot(
+        args: [String],
+        label: String,
+        writeToDiagnostics: Bool = false,
+        onComplete: (@MainActor @Sendable (String) -> Void)? = nil
+    ) {
+        guard let binary = resolvedBinaryURL else {
+            lastError = "viadns binary not found. Set its path in Settings."
+            return
+        }
+
+        isBusy = true
+        lastError = nil
+        if writeToDiagnostics {
+            diagnosticOutput = label
+        } else {
+            appendLogs(["[app] \(label)"])
+        }
+
+        Task.detached {
+            let output = Self.executeSync(binary: binary, args: args)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isBusy = false
+                if writeToDiagnostics {
+                    self.diagnosticOutput = output.isEmpty ? "No output." : output
+                } else if !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.appendLogs(output.split(separator: "\n").map(String.init))
+                }
+                onComplete?(output)
+            }
+        }
+    }
+
+    private func appendLogs(_ newLines: [String]) {
+        logs.append(contentsOf: newLines)
+        if logs.count > maxLogLines {
+            logs.removeFirst(logs.count - maxLogLines)
+        }
+    }
+
+    private nonisolated static func executeSync(binary: URL, args: [String]) -> String {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = binary
+        process.arguments = args
+        process.standardOutput = pipe
+        process.standardError = pipe
+
+        do {
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(data: data, encoding: .utf8) ?? ""
+        } catch {
+            return "Error: \(error.localizedDescription)"
+        }
+    }
+
+    private static func detectDefaultBinaryPath() -> String {
+        let fm = FileManager.default
+        let cwd = fm.currentDirectoryPath
+        let bundled = Bundle.main.resourceURL?.appendingPathComponent("viadns").path
+        var candidates: [String] = []
+        if let bundled {
+            candidates.append(bundled)
+        }
+        candidates.append(contentsOf: [
+            "\(cwd)/target/release/viadns",
+            "\(cwd)/../target/release/viadns",
+            "\(NSHomeDirectory())/Desktop/viadns/target/release/viadns",
+            "/usr/local/bin/viadns",
+            "/opt/homebrew/bin/viadns",
+        ])
+        for path in candidates where fm.isExecutableFile(atPath: path) {
+            return path
+        }
+        return ""
+    }
+}
