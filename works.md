@@ -16,6 +16,13 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-13 — App Icon & Cleanup
+
+- Added custom macOS app icon (`assets/icon.png` + `assets/AppIcon.icns`) — dark squircle with emerald-to-cyan split V-shield and passing signal line.
+- Embedded `AppIcon.icns` into `macos-app/scripts/bundle.sh` (`CFBundleIconFile`).
+- Featured icon at the top of `README.md`.
+- Removed unused `packaging/homebrew/` directory.
+
 ### 2026-12-13 — Release v1.0.0 Packaging
 
 - Bumped version to `1.0.0` in `Cargo.toml` and `macos-app/scripts/bundle.sh`.
