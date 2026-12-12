@@ -4,17 +4,35 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Current Status
 
-- **Active Phase:** Part 1 complete — ready to start Part 2 (DPI/SNI bypass proxy)
+- **Active Phase:** Part 2 complete — ready to start Part 3 (macOS integration)
 - **Toolchain:** Rust `1.100.1` (`stable-aarch64-apple-darwin`)
 
 ## Roadmap
 
 - [x] **Part 1:** Encrypted DNS core (DoH pool, TTL cache, UDP/TCP server, CLI)
-- [ ] **Part 2:** Local DPI/SNI bypass proxy (TLS `ClientHello` fragmentation + selective domain routing)
+- [x] **Part 2:** Local DPI/SNI bypass proxy (TLS `ClientHello` fragmentation + selective domain routing)
 - [ ] **Part 3:** macOS integration (`networksetup` auto-configure/restore, `launchd` service)
 - [ ] **Part 4:** Diagnostics & tuning (`doctor`/`bench` commands, adaptive upstream health, Discord UDP/voice check)
 
 ## Log
+
+### 2026-12-13 — Part 2: Local DPI/SNI Bypass Proxy
+
+- Implemented `src/dpi.rs`:
+  - Exact TLS `ClientHello` SNI hostname range parser (`find_client_hello_sni`).
+  - TLS record-layer fragmentation (`split_tls_record`) splitting the `ClientHello` into two valid TLS records inside the SNI field, with TCP-level chunk fallback.
+  - Selective suffix-based `DomainMatcher` (`--bypass-domain` + `--bypass-all`).
+  - Unit tests covering SNI parsing, malformed/truncated input, TCP fragmentation, TLS record splitting, and domain matching.
+- Implemented `src/proxy.rs`:
+  - Lightweight HTTP `CONNECT` proxy resolving hostnames exclusively through the shared `DohPool` + `DnsCache`.
+  - Applies DPI bypass selectively before handing off to `tokio::io::copy_bidirectional` with `TCP_NODELAY`.
+- Updated `src/config.rs` and `src/main.rs`:
+  - Added `ProxyConfig` and default Discord domain bypass list.
+  - Added CLI flags: `--proxy-listen` (default `127.0.0.1:8080`), `--no-proxy`, `--dpi-chunk-size`, `--bypass-all`, `--bypass-domain`.
+- Live verification on Turkey ISP:
+  - Plain TCP chunking alone was reset on `discord.com` (`SSL_ERROR_SYSCALL`).
+  - After switching to TLS record-layer fragmentation, `discord.com` returned **`HTTP 200`** in **`0.314s`** (`tls=0.182s`) and `example.com` returned **`HTTP 200`** in **`0.303s`**.
+- Passed `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` (6/6 passed).
 
 ### 2026-12-12 — Project Rules & Repository Hygiene
 
