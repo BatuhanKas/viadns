@@ -141,6 +141,34 @@ impl DaemonController {
         }
     }
 
+    pub fn spawn_update_check(&self) -> std::sync::mpsc::Receiver<Option<String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let binary = self.binary.clone();
+        std::thread::spawn(move || {
+            let latest = hidden_command(&binary)
+                .args(["update", "--check"])
+                .output()
+                .ok()
+                .and_then(|out| parse_update_check(&String::from_utf8_lossy(&out.stdout)));
+            let _ = tx.send(latest);
+        });
+        rx
+    }
+
+    pub fn install_update_and_relaunch(&mut self) -> Result<(), String> {
+        self.stop();
+        let output = hidden_command(&self.binary)
+            .args(["update", "--relaunch"])
+            .output()
+            .map_err(|e| format!("failed to run updater: {e}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Err(format!("update failed: {}", stderr.trim()))
+        }
+    }
+
     pub fn run_doctor_to_file(&self) -> Result<PathBuf, String> {
         let output = hidden_command(&self.binary)
             .arg("doctor")
@@ -166,6 +194,16 @@ impl Drop for DaemonController {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+fn parse_update_check(stdout: &str) -> Option<String> {
+    if !stdout.contains("update_available=true") {
+        return None;
+    }
+    stdout
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("latest="))
+        .map(ToOwned::to_owned)
 }
 
 #[cfg(target_os = "windows")]

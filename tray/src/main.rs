@@ -31,6 +31,7 @@ fn main() {
         None,
     );
     let doctor_item = MenuItem::new("Run Doctor", true, None);
+    let update_item = MenuItem::new("Check for Updates", true, None);
     let restore_item = MenuItem::new("Restore System Proxy", true, None);
     let quit_item = MenuItem::new("Quit", true, None);
 
@@ -43,6 +44,7 @@ fn main() {
     menu.append(&PredefinedMenuItem::separator())
         .expect("append sep");
     menu.append(&doctor_item).expect("append doctor");
+    menu.append(&update_item).expect("append update");
     menu.append(&restore_item).expect("append restore");
     menu.append(&PredefinedMenuItem::separator())
         .expect("append sep");
@@ -59,11 +61,14 @@ fn main() {
     let event_loop = EventLoop::new();
     let mut was_running = false;
     let mut last_poll = Instant::now();
+    let mut update_rx = Some(controller.spawn_update_check());
+    let mut update_available: Option<String> = None;
 
     let toggle_id = toggle_item.id().clone();
     let bypass_id = bypass_all_item.id().clone();
     let autostart_id = autostart_item.id().clone();
     let doctor_id = doctor_item.id().clone();
+    let update_id = update_item.id().clone();
     let restore_id = restore_item.id().clone();
     let quit_id = quit_item.id().clone();
 
@@ -104,6 +109,27 @@ fn main() {
                 }
             } else if menu_event.id == doctor_id {
                 let _ = controller.run_doctor_to_file();
+            } else if menu_event.id == update_id {
+                if update_available.is_some() {
+                    update_item.set_text("Updating…");
+                    match controller.install_update_and_relaunch() {
+                        Ok(()) => {
+                            *control_flow = ControlFlow::Exit;
+                            return;
+                        }
+                        Err(err) => {
+                            let _ = tray.set_tooltip(Some(format!("viadns — {err}")));
+                            if let Some(ver) = &update_available {
+                                update_item.set_text(format!("Update Available (v{ver})"));
+                            } else {
+                                update_item.set_text("Check for Updates");
+                            }
+                        }
+                    }
+                } else {
+                    update_item.set_text("Checking…");
+                    update_rx = Some(controller.spawn_update_check());
+                }
             } else if menu_event.id == restore_id {
                 if controller.is_running() {
                     controller.stop();
@@ -115,6 +141,19 @@ fn main() {
                 controller.stop();
                 *control_flow = ControlFlow::Exit;
                 return;
+            }
+        }
+
+        if let Some(rx) = update_rx.as_ref() {
+            if let Ok(result) = rx.try_recv() {
+                update_rx = None;
+                update_available = result;
+                if let Some(ver) = &update_available {
+                    update_item.set_text(format!("Update Available (v{ver})"));
+                    let _ = tray.set_tooltip(Some(format!("viadns — Update v{ver} available")));
+                } else {
+                    update_item.set_text("Check for Updates");
+                }
             }
         }
 
