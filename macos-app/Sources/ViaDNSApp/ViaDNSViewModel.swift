@@ -21,6 +21,7 @@ final class ViaDNSViewModel: ObservableObject {
     @Published var diagnosticOutput = "Run Doctor or Benchmark to inspect DoH latency, DPI bypass, and UDP health."
     @Published var logs: [String] = []
     @Published var lastError: String?
+    @Published var availableUpdate: String?
 
     @AppStorage("autoSystemProxy") var autoSystemProxy = true
     @AppStorage("globalBypass") var globalBypass = true
@@ -39,6 +40,7 @@ final class ViaDNSViewModel: ObservableObject {
             binaryPath = Self.detectDefaultBinaryPath()
         }
         refreshServiceStatus()
+        checkForUpdates(silent: true)
     }
 
     var resolvedBinaryURL: URL? {
@@ -195,6 +197,63 @@ final class ViaDNSViewModel: ObservableObject {
         }
     }
 
+    func checkForUpdates(silent: Bool = false) {
+        guard let binary = resolvedBinaryURL else { return }
+        if !silent {
+            isBusy = true
+            lastError = nil
+            appendLogs(["[app] Checking for updates…"])
+        }
+        Task.detached {
+            let output = Self.executeSync(binary: binary, args: ["update", "--check"])
+            let latest = Self.parseAvailableUpdate(output)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if !silent {
+                    self.isBusy = false
+                }
+                self.availableUpdate = latest
+                if !silent {
+                    if let latest {
+                        self.appendLogs(["[app] Update available: v\(latest)"])
+                    } else {
+                        self.appendLogs(["[app] Up to date."])
+                    }
+                }
+            }
+        }
+    }
+
+    func installUpdate() {
+        guard let binary = resolvedBinaryURL else {
+            lastError = "viadns binary not found."
+            return
+        }
+        stopDaemon()
+        isBusy = true
+        lastError = nil
+        appendLogs(["[app] Downloading and verifying update…"])
+
+        Task.detached {
+            let (code, output) = Self.executeSyncWithStatus(binary: binary, args: ["update", "--relaunch"])
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isBusy = false
+                let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    self.appendLogs(trimmed.split(separator: "\n").map(String.init))
+                }
+                if code == 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        NSApp.terminate(nil)
+                    }
+                } else {
+                    self.lastError = "Update failed. Check Logs for details."
+                }
+            }
+        }
+    }
+
     func clearLogs() {
         logs.removeAll()
     }
@@ -260,7 +319,21 @@ final class ViaDNSViewModel: ObservableObject {
         }
     }
 
+    private nonisolated static func parseAvailableUpdate(_ output: String) -> String? {
+        guard output.contains("update_available=true") else { return nil }
+        for token in output.split(whereSeparator: \.isWhitespace) {
+            if token.hasPrefix("latest=") {
+                return String(token.dropFirst("latest=".count))
+            }
+        }
+        return nil
+    }
+
     private nonisolated static func executeSync(binary: URL, args: [String]) -> String {
+        executeSyncWithStatus(binary: binary, args: args).1
+    }
+
+    private nonisolated static func executeSyncWithStatus(binary: URL, args: [String]) -> (Int32, String) {
         let process = Process()
         let pipe = Pipe()
         process.executableURL = binary
@@ -272,9 +345,9 @@ final class ViaDNSViewModel: ObservableObject {
             try process.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
-            return String(data: data, encoding: .utf8) ?? ""
+            return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
         } catch {
-            return "Error: \(error.localizedDescription)"
+            return (1, "Error: \(error.localizedDescription)")
         }
     }
 

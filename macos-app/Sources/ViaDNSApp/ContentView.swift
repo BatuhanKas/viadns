@@ -7,6 +7,10 @@ struct ContentView: View {
         VStack(spacing: 12) {
             headerCard
 
+            if let version = model.availableUpdate {
+                updateBanner(version)
+            }
+
             if let error = model.lastError {
                 errorBanner(error)
             }
@@ -121,6 +125,30 @@ struct ContentView: View {
                 Capsule()
                     .fill(model.isRunning ? Color.green.opacity(0.16) : Color.secondary.opacity(0.12))
             )
+    }
+
+    private func updateBanner(_ version: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(.indigo)
+                .font(.caption)
+            Text("Update available: v\(version)")
+                .font(.caption.weight(.medium))
+            Spacer()
+            Button("Update") {
+                model.installUpdate()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.indigo)
+            .controlSize(.mini)
+            .disabled(model.isBusy)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.indigo.opacity(0.14))
+        )
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -278,9 +306,11 @@ struct ContentView: View {
                 .controlSize(.small)
                 .disabled(model.isBusy)
                 Spacer()
-                Text("Restart to apply edits")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                Button("Check Updates") {
+                    model.checkForUpdates()
+                }
+                .controlSize(.small)
+                .disabled(model.isBusy)
             }
         }
     }
