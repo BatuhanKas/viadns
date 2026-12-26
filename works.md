@@ -16,6 +16,22 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-26 — Cross-Platform Foundation (macOS / Linux / Windows)
+
+- Refactored `src/macos.rs` into `src/platform/{mod,macos,linux,windows}.rs`:
+  - Shared `ProxyState`, `ProxyGuard`, and `should_disable_on_restore` in `src/platform/mod.rs`.
+  - macOS: preserved `networksetup` backend and tests.
+  - Linux: added GNOME (`gsettings`) and KDE (`kwriteconfig6`/`kwriteconfig5`) HTTPS proxy backends with pure parser unit tests.
+  - Windows: added WinINet `HKCU` registry backend (`https=` only so plain HTTP bypasses our `CONNECT`-only proxy) with `InternetSetOptionW` live refresh and pure parser/mutator unit tests.
+- Refactored `src/launchd.rs` into `src/service/{mod,macos,linux,windows}.rs`:
+  - macOS: preserved `launchd` agent backend and tests.
+  - Linux: added `systemd --user` unit generator/installer with unit test.
+  - Windows: added `HKCU\...\Run` auto-start entry (no admin required) with unit test.
+- Added cross-platform graceful shutdown (`wait_for_shutdown` handling `Ctrl+C`, Unix `SIGTERM`, and Windows console break/close/shutdown events).
+- Added Windows-only dependencies (`windows-sys`, `winreg`) under `[target.'cfg(windows)'.dependencies]`.
+- Updated `.github/workflows/release.yml` to build, check, test, and package `macos-latest`, `ubuntu-latest`, and `windows-latest` into one GitHub Release with combined `SHA256SUMS.txt`.
+- Verified `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (17/17 passed), and release build.
+
 ### 2026-12-13 — Release v1.0.1
 
 - Bumped version to `1.0.1` to publish the release bundle with the custom `AppIcon.icns`, cleaned `README.md`, and removed `packaging/homebrew/`.
