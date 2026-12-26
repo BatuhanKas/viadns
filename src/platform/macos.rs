@@ -1,64 +1,10 @@
 use std::process::Command;
 
 use anyhow::{anyhow, Result};
-use tracing::{info, warn};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SecureWebProxyState {
-    pub enabled: bool,
-    pub server: String,
-    pub port: u16,
-}
+use super::ProxyState;
 
-/// Restores the previous macOS HTTPS proxy configuration when dropped.
-pub struct ProxyGuard {
-    service: String,
-    previous: SecureWebProxyState,
-    restored: bool,
-}
-
-impl ProxyGuard {
-    pub fn enable(service: &str, host: &str, port: u16) -> Result<Self> {
-        let mut previous = get_secure_web_proxy(service)?;
-        // Never snapshot our own proxy endpoint as the restore target,
-        // otherwise stopping viadns leaves macOS pointing at a closed port.
-        if should_disable_on_restore(&previous, host, port) {
-            previous.enabled = false;
-            previous.server.clear();
-            previous.port = 0;
-        }
-        set_secure_web_proxy(service, host, port)?;
-        info!(service, host, port, "enabled macOS system HTTPS proxy");
-        Ok(Self {
-            service: service.to_string(),
-            previous,
-            restored: false,
-        })
-    }
-
-    pub fn restore(&mut self) {
-        if self.restored {
-            return;
-        }
-        self.restored = true;
-
-        let res = restore_secure_web_proxy(&self.service, &self.previous);
-        match res {
-            Ok(()) => info!(service = %self.service, "restored macOS system HTTPS proxy"),
-            Err(err) => {
-                warn!(service = %self.service, error = %err, "failed to restore macOS HTTPS proxy")
-            }
-        }
-    }
-}
-
-impl Drop for ProxyGuard {
-    fn drop(&mut self) {
-        self.restore();
-    }
-}
-
-pub fn resolve_service_name(explicit: Option<&str>) -> Result<String> {
+pub fn resolve_target(explicit: Option<&str>) -> Result<String> {
     if let Some(name) = explicit {
         return Ok(name.to_string());
     }
@@ -83,34 +29,22 @@ pub fn resolve_service_name(explicit: Option<&str>) -> Result<String> {
         .ok_or_else(|| anyhow!("no enabled macOS network services found"))
 }
 
-pub fn get_secure_web_proxy(service: &str) -> Result<SecureWebProxyState> {
+pub fn get_https_proxy(service: &str) -> Result<ProxyState> {
     let output = run_networksetup(&["-getsecurewebproxy", service])?;
     parse_secure_web_proxy(&output)
         .ok_or_else(|| anyhow!("failed to parse secure web proxy state for '{service}'"))
 }
 
-pub fn set_secure_web_proxy(service: &str, host: &str, port: u16) -> Result<()> {
+pub fn set_https_proxy(service: &str, host: &str, port: u16) -> Result<()> {
     let port_str = port.to_string();
     run_networksetup(&["-setsecurewebproxy", service, host, &port_str])?;
     run_networksetup(&["-setsecurewebproxystate", service, "on"])?;
     Ok(())
 }
 
-pub fn disable_secure_web_proxy(service: &str) -> Result<()> {
+pub fn disable_https_proxy(service: &str) -> Result<()> {
     run_networksetup(&["-setsecurewebproxystate", service, "off"])?;
     Ok(())
-}
-
-fn should_disable_on_restore(state: &SecureWebProxyState, host: &str, port: u16) -> bool {
-    !state.enabled || (state.server == host && state.port == port)
-}
-
-fn restore_secure_web_proxy(service: &str, state: &SecureWebProxyState) -> Result<()> {
-    if state.enabled && !state.server.is_empty() && state.port > 0 {
-        set_secure_web_proxy(service, &state.server, state.port)
-    } else {
-        disable_secure_web_proxy(service)
-    }
 }
 
 fn run_networksetup(args: &[&str]) -> Result<String> {
@@ -139,7 +73,7 @@ pub fn parse_network_services(output: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn parse_secure_web_proxy(output: &str) -> Option<SecureWebProxyState> {
+pub fn parse_secure_web_proxy(output: &str) -> Option<ProxyState> {
     let mut enabled = false;
     let mut server = String::new();
     let mut port = 0u16;
@@ -166,7 +100,7 @@ pub fn parse_secure_web_proxy(output: &str) -> Option<SecureWebProxyState> {
     }
 
     if saw_enabled {
-        Some(SecureWebProxyState {
+        Some(ProxyState {
             enabled,
             server,
             port,
@@ -192,23 +126,6 @@ Ethernet
     }
 
     #[test]
-    fn avoids_restoring_own_proxy_endpoint() {
-        let own = SecureWebProxyState {
-            enabled: true,
-            server: "127.0.0.1".to_string(),
-            port: 8080,
-        };
-        assert!(should_disable_on_restore(&own, "127.0.0.1", 8080));
-
-        let other = SecureWebProxyState {
-            enabled: true,
-            server: "10.0.0.1".to_string(),
-            port: 3128,
-        };
-        assert!(!should_disable_on_restore(&other, "127.0.0.1", 8080));
-    }
-
-    #[test]
     fn parses_secure_web_proxy_output() {
         let enabled_sample = "\
 Enabled: Yes
@@ -218,7 +135,7 @@ Authenticated Proxy Enabled: 0
 ";
         assert_eq!(
             parse_secure_web_proxy(enabled_sample),
-            Some(SecureWebProxyState {
+            Some(ProxyState {
                 enabled: true,
                 server: "127.0.0.1".to_string(),
                 port: 8080,
@@ -232,7 +149,7 @@ Port: 0
 ";
         assert_eq!(
             parse_secure_web_proxy(disabled_sample),
-            Some(SecureWebProxyState {
+            Some(ProxyState {
                 enabled: false,
                 server: String::new(),
                 port: 0,

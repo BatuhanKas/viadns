@@ -1,0 +1,290 @@
+use anyhow::Result;
+use tracing::{info, warn};
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as imp;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as imp;
+
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+use windows as imp;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyState {
+    pub enabled: bool,
+    pub server: String,
+    pub port: u16,
+}
+
+/// Restores the previous system HTTPS proxy configuration when dropped.
+pub struct ProxyGuard {
+    target: String,
+    previous: ProxyState,
+    restored: bool,
+}
+
+impl ProxyGuard {
+    pub fn enable(target: &str, host: &str, port: u16) -> Result<Self> {
+        let mut previous = get_https_proxy(target)?;
+        // Never snapshot our own proxy endpoint as the restore target,
+        // otherwise stopping viadns leaves the OS pointing at a closed port.
+        if should_disable_on_restore(&previous, host, port) {
+            previous.enabled = false;
+            previous.server.clear();
+            previous.port = 0;
+        }
+        set_https_proxy(target, host, port)?;
+        info!(target, host, port, "enabled system HTTPS proxy");
+        Ok(Self {
+            target: target.to_string(),
+            previous,
+            restored: false,
+        })
+    }
+
+    pub fn restore(&mut self) {
+        if self.restored {
+            return;
+        }
+        self.restored = true;
+
+        let res = if self.previous.enabled
+            && !self.previous.server.is_empty()
+            && self.previous.port > 0
+        {
+            set_https_proxy(&self.target, &self.previous.server, self.previous.port)
+        } else {
+            disable_https_proxy(&self.target)
+        };
+
+        match res {
+            Ok(()) => info!(target = %self.target, "restored system HTTPS proxy"),
+            Err(err) => {
+                warn!(target = %self.target, error = %err, "failed to restore system HTTPS proxy")
+            }
+        }
+    }
+}
+
+impl Drop for ProxyGuard {
+    fn drop(&mut self) {
+        self.restore();
+    }
+}
+
+pub fn resolve_target(explicit: Option<&str>) -> Result<String> {
+    imp::resolve_target(explicit)
+}
+
+pub fn get_https_proxy(target: &str) -> Result<ProxyState> {
+    imp::get_https_proxy(target)
+}
+
+pub fn set_https_proxy(target: &str, host: &str, port: u16) -> Result<()> {
+    imp::set_https_proxy(target, host, port)
+}
+
+pub fn disable_https_proxy(target: &str) -> Result<()> {
+    imp::disable_https_proxy(target)
+}
+
+pub(crate) fn should_disable_on_restore(state: &ProxyState, host: &str, port: u16) -> bool {
+    !state.enabled || (state.server == host && state.port == port)
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[allow(dead_code)]
+pub(crate) mod win_proxy {
+    use super::ProxyState;
+
+    /// Parses the HTTPS entry from a Windows `ProxyServer` registry string.
+    /// Supports both `"host:port"` and `"http=a:1;https=b:2"`.
+    pub fn parse_https_proxy(proxy_enable: bool, raw: &str) -> ProxyState {
+        if !proxy_enable {
+            return ProxyState {
+                enabled: false,
+                server: String::new(),
+                port: 0,
+            };
+        }
+
+        let trimmed = raw.trim();
+        let entry = if trimmed.contains('=') {
+            trimmed
+                .split(';')
+                .find_map(|part| part.trim().strip_prefix("https="))
+                .unwrap_or("")
+        } else {
+            trimmed
+        };
+
+        if let Some((host, port_str)) = parse_host_port(entry) {
+            if let Ok(port) = port_str.parse::<u16>() {
+                return ProxyState {
+                    enabled: true,
+                    server: host.to_string(),
+                    port,
+                };
+            }
+        }
+
+        ProxyState {
+            enabled: false,
+            server: String::new(),
+            port: 0,
+        }
+    }
+
+    /// Sets or replaces the `https=` entry while preserving unrelated protocol entries.
+    pub fn upsert_https_entry(existing: &str, host: &str, port: u16) -> String {
+        let new_entry = format!("https={host}:{port}");
+        let trimmed = existing.trim();
+        if trimmed.is_empty() {
+            return new_entry;
+        }
+
+        let mut parts: Vec<String> = if trimmed.contains('=') {
+            trimmed
+                .split(';')
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && !p.starts_with("https="))
+                .map(ToOwned::to_owned)
+                .collect()
+        } else {
+            vec![format!("http={trimmed}"), format!("ftp={trimmed}")]
+        };
+        parts.push(new_entry);
+        parts.join(";")
+    }
+
+    /// Removes the `https=` entry from a `ProxyServer` string, returning `None` if empty.
+    pub fn remove_https_entry(existing: &str) -> Option<String> {
+        let trimmed = existing.trim();
+        if trimmed.is_empty() || !trimmed.contains('=') {
+            return None;
+        }
+        let remaining: Vec<&str> = trimmed
+            .split(';')
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && !p.starts_with("https="))
+            .collect();
+        if remaining.is_empty() {
+            None
+        } else {
+            Some(remaining.join(";"))
+        }
+    }
+
+    fn parse_host_port(entry: &str) -> Option<(&str, &str)> {
+        if let Some(rest) = entry.strip_prefix('[') {
+            return rest.split_once("]:");
+        }
+        let (host, port) = entry.rsplit_once(':')?;
+        if host.is_empty() {
+            return None;
+        }
+        Some((host, port))
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[allow(dead_code)]
+pub(crate) mod linux_proxy {
+    use super::ProxyState;
+
+    pub fn parse_gsettings_https(mode: &str, host: &str, port: &str) -> ProxyState {
+        let clean_mode = strip_gsettings_quotes(mode);
+        let clean_host = strip_gsettings_quotes(host);
+        let parsed_port = port.trim().parse::<u16>().unwrap_or(0);
+        let enabled = clean_mode == "manual" && !clean_host.is_empty() && parsed_port > 0;
+        ProxyState {
+            enabled,
+            server: clean_host.to_string(),
+            port: parsed_port,
+        }
+    }
+
+    fn strip_gsettings_quotes(val: &str) -> &str {
+        let s = val.trim();
+        s.strip_prefix('\'')
+            .and_then(|inner| inner.strip_suffix('\''))
+            .unwrap_or(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avoids_restoring_own_proxy_endpoint() {
+        let own = ProxyState {
+            enabled: true,
+            server: "127.0.0.1".to_string(),
+            port: 8080,
+        };
+        assert!(should_disable_on_restore(&own, "127.0.0.1", 8080));
+
+        let other = ProxyState {
+            enabled: true,
+            server: "10.0.0.1".to_string(),
+            port: 3128,
+        };
+        assert!(!should_disable_on_restore(&other, "127.0.0.1", 8080));
+    }
+
+    #[test]
+    fn parses_and_updates_windows_proxy_strings() {
+        let state = win_proxy::parse_https_proxy(true, "http=10.0.0.1:3128;https=127.0.0.1:8080");
+        assert_eq!(
+            state,
+            ProxyState {
+                enabled: true,
+                server: "127.0.0.1".to_string(),
+                port: 8080,
+            }
+        );
+
+        assert_eq!(win_proxy::parse_https_proxy(true, "127.0.0.1:8080"), state);
+        assert!(!win_proxy::parse_https_proxy(false, "https=127.0.0.1:8080").enabled);
+
+        assert_eq!(
+            win_proxy::upsert_https_entry("", "127.0.0.1", 8080),
+            "https=127.0.0.1:8080"
+        );
+        assert_eq!(
+            win_proxy::upsert_https_entry("http=10.0.0.1:3128;https=old:1", "127.0.0.1", 8080),
+            "http=10.0.0.1:3128;https=127.0.0.1:8080"
+        );
+        assert_eq!(
+            win_proxy::upsert_https_entry("10.0.0.1:3128", "127.0.0.1", 8080),
+            "http=10.0.0.1:3128;ftp=10.0.0.1:3128;https=127.0.0.1:8080"
+        );
+
+        assert_eq!(win_proxy::remove_https_entry("https=127.0.0.1:8080"), None);
+        assert_eq!(
+            win_proxy::remove_https_entry("http=10.0.0.1:3128;https=127.0.0.1:8080"),
+            Some("http=10.0.0.1:3128".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_gsettings_https_output() {
+        assert_eq!(
+            linux_proxy::parse_gsettings_https("'manual'\n", "'127.0.0.1'\n", "8080\n"),
+            ProxyState {
+                enabled: true,
+                server: "127.0.0.1".to_string(),
+                port: 8080,
+            }
+        );
+        assert!(!linux_proxy::parse_gsettings_https("'none'", "'127.0.0.1'", "8080").enabled);
+    }
+}
