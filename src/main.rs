@@ -6,6 +6,7 @@ mod platform;
 mod proxy;
 mod server;
 mod service;
+mod updater;
 mod upstream;
 
 use std::net::SocketAddr;
@@ -111,6 +112,15 @@ enum Commands {
         #[arg(long, default_value_t = 5)]
         rounds: usize,
     },
+    /// Check for or install the latest GitHub Release update
+    Update {
+        /// Only check if a newer version is available without downloading
+        #[arg(long, default_value_t = false)]
+        check: bool,
+        /// Relaunch the tray/menu bar app after updating
+        #[arg(long, default_value_t = false)]
+        relaunch: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -129,6 +139,8 @@ enum ServiceAction {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    updater::cleanup_old_binaries();
+
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
@@ -311,6 +323,13 @@ async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usi
         Commands::Doctor => diagnostics::run_doctor(upstreams, dpi_chunk_size).await,
         Commands::Bench { domain, rounds } => {
             diagnostics::run_bench(upstreams, &domain, rounds).await
+        }
+        Commands::Update { check, relaunch } => {
+            if check {
+                updater::run_check().await
+            } else {
+                updater::run_update(relaunch).await
+            }
         }
     }
 }
