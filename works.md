@@ -16,6 +16,10 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-26 — Root Release Helper Script
+
+- Added `./release.sh` at repository root to bump versions across `Cargo.toml`, `tray/Cargo.toml`, and `macos-app/scripts/bundle.sh`, refresh lockfiles, run all Rust checks/tests, commit, tag `vX.Y.Z`, and push (supporting `DRY_RUN=1` and positional version/message args).
+
 ### 2026-12-26 — Shared Auto-Updater & New App Logo
 
 - Updated `assets/icon.png` to the new dark obsidian violet folded-V logo and regenerated `assets/AppIcon.icns` centered on a 1024×1024 macOS canvas.
