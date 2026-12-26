@@ -16,6 +16,17 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-26 — Lightweight Rust System Tray (`tray/`)
+
+- Added standalone `tray/` crate (`viadns-tray`, ~1.9 MB stripped release) using `tray-icon 0.29`, `tao 0.38`, and `image 0.25` (PNG only):
+  - `tray/src/icon.rs` — embeds `assets/icon.png` resized to 32×32 RGBA with an emerald active icon and muted grayscale inactive icon.
+  - `tray/src/daemon.rs` — manages sibling/PATH `viadns` lifecycle with `CREATE_NO_WINDOW` on Windows, `SIGINT` graceful stop on Unix, explicit `proxy-off` cleanup on Windows/fallback, auto-start toggle (`service install/uninstall`), and `Run Doctor` report viewer.
+  - `tray/src/main.rs` — `windows_subsystem = "windows"` (no console flash), native tray menu (`Status`, `Start/Stop`, `Global DPI Bypass`, `Auto-start at Login`, `Run Doctor`, `Restore System Proxy`, `Quit`), GTK event pumping on Linux, and periodic liveness polling.
+- Updated `.gitignore` to exclude `/tray/target/`.
+- Updated `.github/workflows/release.yml` so Linux and Windows releases bundle both `viadns` and `viadns-tray` (plus standalone CLI archives).
+- Updated `README.md` with Windows and Linux download/usage steps.
+- Verified `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and release build (`1.9 MB`).
+
 ### 2026-12-26 — Cross-Platform Foundation (macOS / Linux / Windows)
 
 - Refactored `src/macos.rs` into `src/platform/{mod,macos,linux,windows}.rs`:

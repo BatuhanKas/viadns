@@ -1,8 +1,8 @@
 # viadns
 
-**Bypass ISP blocks (Discord, Roblox, etc.) on macOS. Written in Rust.**
+**Bypass ISP blocks (Discord, Roblox, etc.) on macOS, Windows, and Linux. Written in Rust.**
 
-Encrypted DNS + TLS SNI fragmentation in one tiny Rust binary, with an optional macOS menu bar app.
+Encrypted DNS + TLS SNI fragmentation in one tiny Rust binary, with a native menu bar app on macOS and a lightweight (~1.9 MB) system tray app on Windows & Linux.
 
 ---
 
@@ -10,7 +10,7 @@ Encrypted DNS + TLS SNI fragmentation in one tiny Rust binary, with an optional 
 
 - **No VPN slowdown** — traffic goes straight to the site.
 - **Tiny & fast** — ~4.7 MB Rust binary, microsecond DNS cache.
-- **Auto-cleanup** — turns macOS proxy ON when running, OFF when you quit.
+- **Auto-cleanup** — turns system HTTPS proxy ON when running, OFF when you quit.
 
 ---
 
@@ -24,12 +24,15 @@ That downloads `ViaDNS.app`, installs it to `/Applications`, clears Gatekeeper q
 
 ### Manual Download (GitHub Releases)
 
-Download `ViaDNS-macos-arm64.zip` from [Releases](https://github.com/BatuhanKas/viadns/releases/latest), unzip, move `ViaDNS.app` to `/Applications`, and run once if macOS warns:
+Grab the archive for your OS from [Releases](https://github.com/BatuhanKas/viadns/releases/latest):
 
-```bash
-xattr -dr com.apple.quarantine /Applications/ViaDNS.app
-open /Applications/ViaDNS.app
-```
+- **macOS (Apple Silicon):** `ViaDNS-macos-arm64.zip` → move `ViaDNS.app` to `/Applications`, then run once if macOS warns:
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/ViaDNS.app
+  open /Applications/ViaDNS.app
+  ```
+- **Windows (x86_64):** `viadns-windows-x86_64.zip` → unzip both files into a folder and double-click `viadns-tray.exe` (icon appears in the bottom-right system tray, no console window).
+- **Linux (x86_64):** `viadns-linux-x86_64.tar.gz` → extract and run `./viadns-tray` (top bar tray icon on GNOME/KDE) or `./viadns --system-proxy`.
 
 ---
 
