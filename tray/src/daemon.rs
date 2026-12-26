@@ -1,0 +1,243 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub struct DaemonController {
+    binary: PathBuf,
+    child: Option<Child>,
+    pub global_bypass: bool,
+}
+
+impl DaemonController {
+    pub fn new() -> Result<Self, String> {
+        let binary = find_viadns_binary()
+            .ok_or_else(|| "viadns binary not found next to viadns-tray or in PATH".to_string())?;
+        Ok(Self {
+            binary,
+            child: None,
+            global_bypass: true,
+        })
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        if let Some(child) = self.child.as_mut() {
+            match child.try_wait() {
+                Ok(None) => return true,
+                _ => self.child = None,
+            }
+        }
+        false
+    }
+
+    pub fn start(&mut self) -> Result<(), String> {
+        if self.is_running() {
+            return Ok(());
+        }
+
+        let mut cmd = hidden_command(&self.binary);
+        cmd.arg("--system-proxy");
+        if !self.global_bypass {
+            cmd.arg("--selective");
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to start viadns: {e}"))?;
+        self.child = Some(child);
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+
+        #[cfg(unix)]
+        {
+            // SIGINT triggers viadns ProxyGuard::restore() before exit.
+            let pid = child.id() as libc::pid_t;
+            unsafe {
+                libc::kill(pid, libc::SIGINT);
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = self.restore_proxy();
+        }
+
+        #[cfg(windows)]
+        {
+            // TerminateProcess bypasses Ctrl+C handlers, so explicitly clear the proxy afterwards.
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = self.restore_proxy();
+        }
+    }
+
+    pub fn restore_proxy(&self) -> Result<(), String> {
+        let status = hidden_command(&self.binary)
+            .arg("proxy-off")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("failed to run proxy-off: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("proxy-off exited with {status}"))
+        }
+    }
+
+    pub fn is_service_installed(&self) -> bool {
+        let Ok(output) = hidden_command(&self.binary)
+            .args(["service", "status"])
+            .output()
+        else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        text.contains("installed=true")
+    }
+
+    pub fn set_service_installed(&self, enable: bool) -> Result<(), String> {
+        let mut cmd = hidden_command(&self.binary);
+        if enable {
+            cmd.args(["service", "install", "--", "--system-proxy"]);
+            if !self.global_bypass {
+                cmd.arg("--selective");
+            }
+        } else {
+            cmd.args(["service", "uninstall"]);
+        }
+        let status = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("failed to toggle service: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("service command exited with {status}"))
+        }
+    }
+
+    pub fn run_doctor_to_file(&self) -> Result<PathBuf, String> {
+        let output = hidden_command(&self.binary)
+            .arg("doctor")
+            .output()
+            .map_err(|e| format!("failed to run doctor: {e}"))?;
+
+        let mut content = String::new();
+        content.push_str(&String::from_utf8_lossy(&output.stdout));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.trim().is_empty() {
+            content.push('\n');
+            content.push_str(&stderr);
+        }
+
+        let path = env::temp_dir().join("viadns-doctor.txt");
+        fs::write(&path, content).map_err(|e| format!("failed to write doctor report: {e}"))?;
+        open_file_in_os(&path);
+        Ok(path)
+    }
+}
+
+impl Drop for DaemonController {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn hidden_command(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hidden_command(program: &Path) -> Command {
+    Command::new(program)
+}
+
+fn find_viadns_binary() -> Option<PathBuf> {
+    let exe_name = if cfg!(target_os = "windows") {
+        "viadns.exe"
+    } else {
+        "viadns"
+    };
+
+    if let Ok(current) = env::current_exe() {
+        if let Some(dir) = current.parent() {
+            let sibling = dir.join(exe_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+            if let Some(parent) = dir.parent() {
+                let target_release = parent.join("target").join("release").join(exe_name);
+                if target_release.is_file() {
+                    return Some(target_release);
+                }
+            }
+        }
+    }
+
+    if let Ok(cwd) = env::current_dir() {
+        let local = cwd.join("target").join("release").join(exe_name);
+        if local.is_file() {
+            return Some(local);
+        }
+        let parent_local = cwd.join("..").join("target").join("release").join(exe_name);
+        if parent_local.is_file() {
+            return Some(parent_local);
+        }
+    }
+
+    if let Some(paths) = env::var_os("PATH") {
+        for dir in env::split_paths(&paths) {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+fn open_file_in_os(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", &path.to_string_lossy()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(path).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("xdg-open").arg(path).spawn();
+    }
+}
