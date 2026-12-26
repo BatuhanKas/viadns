@@ -2,10 +2,10 @@ mod cache;
 mod config;
 mod diagnostics;
 mod dpi;
-mod launchd;
-mod macos;
+mod platform;
 mod proxy;
 mod server;
+mod service;
 mod upstream;
 
 use std::net::SocketAddr;
@@ -20,7 +20,7 @@ use tracing_subscriber::EnvFilter;
 use crate::cache::DnsCache;
 use crate::config::{Config, ProxyConfig};
 use crate::dpi::DomainMatcher;
-use crate::macos::ProxyGuard;
+use crate::platform::ProxyGuard;
 use crate::proxy::ProxyServer;
 use crate::server::DnsServer;
 use crate::upstream::DohPool;
@@ -28,7 +28,7 @@ use crate::upstream::DohPool;
 #[derive(Debug, Parser)]
 #[command(
     name = "viadns",
-    about = "Ultra-fast local encrypted DNS resolver and DPI bypass proxy for macOS"
+    about = "Ultra-fast local encrypted DNS resolver and DPI bypass proxy"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -70,18 +70,18 @@ struct Cli {
     #[arg(long)]
     bypass_domain: Vec<String>,
 
-    /// Automatically configure and restore macOS system HTTPS proxy while running
+    /// Automatically configure and restore system HTTPS proxy while running
     #[arg(long, default_value_t = false)]
     system_proxy: bool,
 
-    /// Explicit macOS network service name (e.g. Wi-Fi); auto-detected if omitted
+    /// Explicit OS proxy target (e.g. Wi-Fi on macOS, gnome/kde6 on Linux); auto-detected if omitted
     #[arg(long)]
     service: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Enable macOS system HTTPS proxy pointing to viadns
+    /// Enable system HTTPS proxy pointing to viadns
     ProxyOn {
         #[arg(long)]
         service: Option<String>,
@@ -90,17 +90,17 @@ enum Commands {
         #[arg(long, default_value_t = 8080)]
         port: u16,
     },
-    /// Disable macOS system HTTPS proxy
+    /// Disable system HTTPS proxy
     ProxyOff {
         #[arg(long)]
         service: Option<String>,
     },
-    /// Manage the macOS launchd background agent
+    /// Manage the background auto-start service (launchd / systemd --user / Windows Run)
     Service {
         #[command(subcommand)]
         action: ServiceAction,
     },
-    /// Run DoH, Discord DPI bypass, UDP/STUN, and macOS diagnostics
+    /// Run DoH, Discord DPI bypass, UDP/STUN, and system diagnostics
     Doctor,
     /// Benchmark DoH upstream latency (warm steady-state RTT)
     Bench {
@@ -115,15 +115,15 @@ enum Commands {
 
 #[derive(Debug, Subcommand)]
 enum ServiceAction {
-    /// Install and start ~/Library/LaunchAgents/com.viadns.agent.plist
+    /// Install and enable the OS auto-start entry
     Install {
         /// Extra arguments forwarded to viadns (pass after --)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Stop and remove the launchd agent
+    /// Stop and remove the OS auto-start entry
     Uninstall,
-    /// Print launchd agent installation and runtime status
+    /// Print OS auto-start installation and runtime status
     Status,
 }
 
@@ -173,10 +173,10 @@ async fn main() -> Result<()> {
 
     let mut proxy_guard = if cli.system_proxy {
         if let Some(proxy_cfg) = &cfg.proxy {
-            let service = macos::resolve_service_name(cli.service.as_deref())?;
+            let target = platform::resolve_target(cli.service.as_deref())?;
             let host = proxy_cfg.listen_addr.ip().to_string();
             let port = proxy_cfg.listen_addr.port();
-            Some(ProxyGuard::enable(&service, &host, port)?)
+            Some(ProxyGuard::enable(&target, &host, port)?)
         } else {
             None
         }
@@ -200,13 +200,19 @@ async fn main() -> Result<()> {
         tokio::select! {
             res = dns_server.run() => res,
             res = proxy_server.run() => res,
-            _ = tokio::signal::ctrl_c() => {
+            _ = wait_for_shutdown() => {
                 info!("shutdown signal received");
                 Ok(())
             }
         }
     } else {
-        dns_server.run().await
+        tokio::select! {
+            res = dns_server.run() => res,
+            _ = wait_for_shutdown() => {
+                info!("shutdown signal received");
+                Ok(())
+            }
+        }
     };
 
     if let Some(guard) = proxy_guard.as_mut() {
@@ -216,6 +222,58 @@ async fn main() -> Result<()> {
     result
 }
 
+async fn wait_for_shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+        let _ = tokio::signal::ctrl_c().await;
+    }
+
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        let mut ctrl_break = windows::ctrl_break().ok();
+        let mut ctrl_close = windows::ctrl_close().ok();
+        let mut ctrl_shutdown = windows::ctrl_shutdown().ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(s) = ctrl_break.as_mut() {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+            _ = async {
+                if let Some(s) = ctrl_close.as_mut() {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+            _ = async {
+                if let Some(s) = ctrl_shutdown.as_mut() {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usize) -> Result<()> {
     match cmd {
         Commands::ProxyOn {
@@ -223,30 +281,30 @@ async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usi
             host,
             port,
         } => {
-            let name = macos::resolve_service_name(service.as_deref())?;
-            macos::set_secure_web_proxy(&name, &host, port)?;
-            info!(service = %name, %host, port, "enabled macOS system HTTPS proxy");
+            let target = platform::resolve_target(service.as_deref())?;
+            platform::set_https_proxy(&target, &host, port)?;
+            info!(%target, %host, port, "enabled system HTTPS proxy");
             Ok(())
         }
         Commands::ProxyOff { service } => {
-            let name = macos::resolve_service_name(service.as_deref())?;
-            macos::disable_secure_web_proxy(&name)?;
-            info!(service = %name, "disabled macOS system HTTPS proxy");
+            let target = platform::resolve_target(service.as_deref())?;
+            platform::disable_https_proxy(&target)?;
+            info!(%target, "disabled system HTTPS proxy");
             Ok(())
         }
         Commands::Service { action } => match action {
             ServiceAction::Install { args } => {
-                let path = launchd::install(&args)?;
-                info!(plist = %path.display(), "installed and loaded launchd agent");
+                let path = service::install(&args)?;
+                info!(entry = %path.display(), "installed auto-start service");
                 Ok(())
             }
             ServiceAction::Uninstall => {
-                launchd::uninstall()?;
-                info!("uninstalled launchd agent");
+                service::uninstall()?;
+                info!("uninstalled auto-start service");
                 Ok(())
             }
             ServiceAction::Status => {
-                println!("{}", launchd::status()?);
+                println!("{}", service::status()?);
                 Ok(())
             }
         },

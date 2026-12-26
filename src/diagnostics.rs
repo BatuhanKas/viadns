@@ -12,7 +12,7 @@ use tokio::time::timeout;
 
 use crate::config::Config;
 use crate::dpi::write_fragmented;
-use crate::{launchd, macos};
+use crate::{platform, service};
 
 const DNS_MESSAGE_MIME: &str = "application/dns-message";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -180,20 +180,20 @@ pub async fn run_doctor(upstreams: &[String], dpi_chunk_size: usize) -> Result<(
         println!("  [SKIP] could not resolve stun.l.google.com");
     }
 
-    println!("\n== 4. macOS System & Service Status ==");
-    match macos::resolve_service_name(None) {
-        Ok(service) => match macos::get_secure_web_proxy(&service) {
+    println!("\n== 4. System & Service Status ==");
+    match platform::resolve_target(None) {
+        Ok(target) => match platform::get_https_proxy(&target) {
             Ok(state) => println!(
-                "  Service: {service} | HTTPS proxy enabled={} server={} port={}",
+                "  Target: {target} | HTTPS proxy enabled={} server={} port={}",
                 state.enabled, state.server, state.port
             ),
-            Err(err) => println!("  Service: {service} | proxy query error: {err}"),
+            Err(err) => println!("  Target: {target} | proxy query error: {err}"),
         },
-        Err(err) => println!("  Service detection failed: {err}"),
+        Err(err) => println!("  Target detection failed: {err}"),
     }
-    match launchd::status() {
-        Ok(status) => println!("  launchd: {status}"),
-        Err(err) => println!("  launchd: error ({err})"),
+    match service::status() {
+        Ok(status) => println!("  Service: {status}"),
+        Err(err) => println!("  Service: error ({err})"),
     }
 
     Ok(())
