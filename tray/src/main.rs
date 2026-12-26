@@ -1,0 +1,152 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod daemon;
+mod icon;
+
+use std::time::{Duration, Instant};
+
+use tao::event::StartCause;
+use tao::event_loop::{ControlFlow, EventLoop};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{TrayIcon, TrayIconBuilder};
+
+use crate::daemon::DaemonController;
+use crate::icon::TrayIcons;
+
+fn main() {
+    #[cfg(target_os = "linux")]
+    gtk::init().expect("failed to initialize GTK");
+
+    let icons = TrayIcons::load().expect("failed to load tray icons");
+    let mut controller = DaemonController::new().expect("failed to locate viadns binary");
+
+    let menu = Menu::new();
+    let status_item = MenuItem::new("viadns — Stopped", false, None);
+    let toggle_item = MenuItem::new("Start", true, None);
+    let bypass_all_item = CheckMenuItem::new("Global DPI Bypass", true, true, None);
+    let autostart_item = CheckMenuItem::new(
+        "Auto-start at Login",
+        true,
+        controller.is_service_installed(),
+        None,
+    );
+    let doctor_item = MenuItem::new("Run Doctor", true, None);
+    let restore_item = MenuItem::new("Restore System Proxy", true, None);
+    let quit_item = MenuItem::new("Quit", true, None);
+
+    menu.append(&status_item).expect("append status");
+    menu.append(&PredefinedMenuItem::separator())
+        .expect("append sep");
+    menu.append(&toggle_item).expect("append toggle");
+    menu.append(&bypass_all_item).expect("append bypass");
+    menu.append(&autostart_item).expect("append autostart");
+    menu.append(&PredefinedMenuItem::separator())
+        .expect("append sep");
+    menu.append(&doctor_item).expect("append doctor");
+    menu.append(&restore_item).expect("append restore");
+    menu.append(&PredefinedMenuItem::separator())
+        .expect("append sep");
+    menu.append(&quit_item).expect("append quit");
+
+    let tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("viadns — Stopped")
+        .with_icon(icons.inactive.clone())
+        .build()
+        .expect("failed to create tray icon");
+
+    let menu_rx = MenuEvent::receiver();
+    let event_loop = EventLoop::new();
+    let mut was_running = false;
+    let mut last_poll = Instant::now();
+
+    let toggle_id = toggle_item.id().clone();
+    let bypass_id = bypass_all_item.id().clone();
+    let autostart_id = autostart_item.id().clone();
+    let doctor_id = doctor_item.id().clone();
+    let restore_id = restore_item.id().clone();
+    let quit_id = quit_item.id().clone();
+
+    event_loop.run(move |event, _, control_flow| {
+        #[cfg(target_os = "linux")]
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+
+        if let tao::event::Event::NewEvents(StartCause::Init) = event {
+            // Start cleanly in stopped state or let user click Start from the tray.
+            sync_ui(false, &tray, &icons, &status_item, &toggle_item);
+        }
+
+        while let Ok(menu_event) = menu_rx.try_recv() {
+            if menu_event.id == toggle_id {
+                if controller.is_running() {
+                    controller.stop();
+                } else if let Err(err) = controller.start() {
+                    let _ = tray.set_tooltip(Some(format!("viadns — {err}")));
+                }
+                let running = controller.is_running();
+                was_running = running;
+                sync_ui(running, &tray, &icons, &status_item, &toggle_item);
+            } else if menu_event.id == bypass_id {
+                controller.global_bypass = bypass_all_item.is_checked();
+                if controller.is_running() {
+                    controller.stop();
+                    let _ = controller.start();
+                }
+                let running = controller.is_running();
+                was_running = running;
+                sync_ui(running, &tray, &icons, &status_item, &toggle_item);
+            } else if menu_event.id == autostart_id {
+                let want = autostart_item.is_checked();
+                if controller.set_service_installed(want).is_err() {
+                    autostart_item.set_checked(controller.is_service_installed());
+                }
+            } else if menu_event.id == doctor_id {
+                let _ = controller.run_doctor_to_file();
+            } else if menu_event.id == restore_id {
+                if controller.is_running() {
+                    controller.stop();
+                }
+                let _ = controller.restore_proxy();
+                was_running = false;
+                sync_ui(false, &tray, &icons, &status_item, &toggle_item);
+            } else if menu_event.id == quit_id {
+                controller.stop();
+                *control_flow = ControlFlow::Exit;
+                return;
+            }
+        }
+
+        if last_poll.elapsed() >= Duration::from_millis(500) {
+            last_poll = Instant::now();
+            let running = controller.is_running();
+            if running != was_running {
+                was_running = running;
+                sync_ui(running, &tray, &icons, &status_item, &toggle_item);
+            }
+        }
+
+        *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(120));
+    });
+}
+
+fn sync_ui(
+    running: bool,
+    tray: &TrayIcon,
+    icons: &TrayIcons,
+    status_item: &MenuItem,
+    toggle_item: &MenuItem,
+) {
+    if running {
+        let _ = tray.set_icon(Some(icons.active.clone()));
+        let _ = tray.set_tooltip(Some("viadns — Protected"));
+        status_item.set_text("viadns — Protected");
+        toggle_item.set_text("Stop");
+    } else {
+        let _ = tray.set_icon(Some(icons.inactive.clone()));
+        let _ = tray.set_tooltip(Some("viadns — Stopped"));
+        status_item.set_text("viadns — Stopped");
+        toggle_item.set_text("Start");
+    }
+}
