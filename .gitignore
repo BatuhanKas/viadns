@@ -1,5 +1,6 @@
 # Rust build outputs
 /target/
+/tray/target/
 
 # SwiftUI macOS app build outputs
 /macos-app/.build/
