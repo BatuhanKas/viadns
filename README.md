@@ -76,8 +76,12 @@ Click the **shield icon** in the top menu bar → hit **Play**.
 # Only bypass specific domains instead of all sites
 ./target/release/viadns --system-proxy --selective --bypass-domain roblox.com
 
-# Emergency reset if macOS proxy ever stays stuck ON
+# Emergency reset if system proxy ever stays stuck ON
 ./target/release/viadns proxy-off
+
+# Check for or install the latest release update
+./target/release/viadns update --check
+./target/release/viadns update
 
 # Auto-start at login (pick this OR the menu bar Play button, not both)
 ./target/release/viadns service install -- --system-proxy

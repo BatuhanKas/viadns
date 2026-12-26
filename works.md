@@ -16,6 +16,18 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-26 — Shared Auto-Updater & New App Logo
+
+- Updated `assets/icon.png` to the new dark obsidian violet folded-V logo and regenerated `assets/AppIcon.icns` centered on a 1024×1024 macOS canvas.
+- Implemented `src/updater.rs` as the single shared update engine across CLI, `viadns-tray`, and `ViaDNS.app`:
+  - Checks `https://api.github.com/repos/BatuhanKas/viadns/releases/latest` with semver comparison.
+  - Downloads the matching OS release asset + `SHA256SUMS.txt` and enforces SHA-256 verification before installing.
+  - Handles macOS `.app` bundle swap + quarantine cleanup, Linux atomic `rename`, and Windows `.old` rename + relaunch (`cleanup_old_binaries` removes leftovers on startup).
+  - Unit tests for semver comparison, `SHA256SUMS.txt` parsing, SHA-256 hashing, `.app` bundle detection, and asset selection.
+- Added `viadns update [--check] [--relaunch]` subcommand in `src/main.rs` and added `serde`, `serde_json`, `sha2` to `Cargo.toml`.
+- Integrated non-blocking update check and one-click update into `tray/` (`Check for Updates` / `Update Available (vX.Y.Z)` menu item) and `macos-app/` (indigo update banner + `Check Updates` button in Settings).
+- Verified `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (22/22 passed), `viadns-tray` clippy + release build, `ViaDNS.app` bundle, and live `viadns update --check` (`update_available=false current=1.1.0 latest=1.1.0`).
+
 ### 2026-12-26 — Release v1.1.0
 
 - Fixed Windows clippy failure in `tray/src/daemon.rs` by gating `Duration` and `Instant` imports to `#[cfg(unix)]`.
