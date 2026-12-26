@@ -16,6 +16,11 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-26 — Release v1.1.0
+
+- Fixed Windows clippy failure in `tray/src/daemon.rs` by gating `Duration` and `Instant` imports to `#[cfg(unix)]`.
+- Bumped version to `1.1.0` across `Cargo.toml`, `tray/Cargo.toml`, and `macos-app/scripts/bundle.sh` for the first multi-platform release (macOS + Windows + Linux).
+
 ### 2026-12-26 — Lightweight Rust System Tray (`tray/`)
 
 - Added standalone `tray/` crate (`viadns-tray`, ~1.9 MB stripped release) using `tray-icon 0.29`, `tao 0.38`, and `image 0.25` (PNG only):
