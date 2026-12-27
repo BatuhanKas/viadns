@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ==========================================
 # Edit these two values, then run ./release.sh
 # (Or pass them as args: ./release.sh 1.2.1 "Release message")
-# ==========================================
 VERSION="${1:-1.2.2}"
 RELEASE_MSG="${2:-Release v${VERSION}}"
 
@@ -32,11 +30,9 @@ fi
 
 echo "==> Preparing release $TAG ($RELEASE_MSG)"
 
-# 1. Update version numbers across Cargo manifests and macOS bundle script
 perl -i -pe 's/^version = "[^"]+"/version = "'"$VERSION"'"/' Cargo.toml tray/Cargo.toml
 perl -0777 -i -pe 's{(<key>CFBundleShortVersionString</key>\s*<string>)[^<]+(</string>)}{${1}'"$VERSION"'${2}}s' macos-app/scripts/bundle.sh
 
-# 2. Refresh lockfiles and verify checks
 echo "==> Updating lockfiles & running checks..."
 cargo check
 cargo check --manifest-path tray/Cargo.toml
@@ -52,7 +48,6 @@ if [[ "$DRY_RUN" == "1" ]]; then
   exit 0
 fi
 
-# 3. Commit, tag, and push (pushing the v* tag triggers GitHub Actions Release)
 echo "==> Committing, tagging $TAG, and pushing..."
 git add Cargo.toml Cargo.lock tray/Cargo.toml tray/Cargo.lock macos-app/scripts/bundle.sh
 if ! git diff --cached --quiet; then

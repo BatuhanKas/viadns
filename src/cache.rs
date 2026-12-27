@@ -67,7 +67,6 @@ impl DnsCache {
             return;
         };
 
-        // Cache only positive/normal answers or NXDOMAIN with SOA TTL.
         let min_record_ttl = resp
             .answers()
             .iter()

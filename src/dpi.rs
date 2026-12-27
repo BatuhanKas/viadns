@@ -7,7 +7,6 @@ const TLS_HANDSHAKE_CLIENT_HELLO: u8 = 0x01;
 const TLS_EXT_SERVER_NAME: u16 = 0x0000;
 const TLS_SNI_HOST_NAME: u8 = 0x00;
 
-/// Extracts the byte range of the first SNI hostname inside a TLS ClientHello record.
 pub fn find_client_hello_sni(buf: &[u8]) -> Option<Range<usize>> {
     if buf.len() < 5 || buf[0] != TLS_RECORD_HANDSHAKE {
         return None;
@@ -26,21 +25,18 @@ pub fn find_client_hello_sni(buf: &[u8]) -> Option<Range<usize>> {
         return None;
     }
 
-    // Skip session ID.
     let session_id_len = buf[pos] as usize;
     pos = pos.checked_add(1 + session_id_len)?;
     if pos + 2 > record_end {
         return None;
     }
 
-    // Skip cipher suites.
     let cipher_suites_len = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
     pos = pos.checked_add(2 + cipher_suites_len)?;
     if pos >= record_end {
         return None;
     }
 
-    // Skip compression methods.
     let compression_len = buf[pos] as usize;
     pos = pos.checked_add(1 + compression_len)?;
     if pos + 2 > record_end {
@@ -85,7 +81,6 @@ pub fn find_client_hello_sni(buf: &[u8]) -> Option<Range<usize>> {
     None
 }
 
-/// Computes split offsets that break the ClientHello inside its SNI hostname when present.
 pub fn fragment_ranges(buf: &[u8], chunk_size: usize) -> Vec<Range<usize>> {
     if buf.is_empty() {
         return Vec::new();
@@ -108,7 +103,6 @@ pub fn fragment_ranges(buf: &[u8], chunk_size: usize) -> Vec<Range<usize>> {
         return ranges;
     }
 
-    // Fallback: split the TLS record header/body into small leading chunks.
     let mut ranges = Vec::new();
     let mut pos = 0;
     while pos < buf.len() && ranges.len() < 3 {
@@ -152,12 +146,10 @@ pub fn split_tls_record(buf: &[u8]) -> Option<Vec<u8>> {
     out.extend_from_slice(&(second_payload.len() as u16).to_be_bytes());
     out.extend_from_slice(second_payload);
 
-    // Preserve any trailing bytes that arrived in the same read.
     out.extend_from_slice(&buf[payload_end..]);
     Some(out)
 }
 
-/// Writes a TLS ClientHello in separate TCP writes/flushes to evade naive SNI DPI.
 pub async fn write_fragmented<W: AsyncWrite + Unpin>(
     writer: &mut W,
     buf: &[u8],
@@ -223,11 +215,11 @@ mod tests {
         let exts_len = 4 + sni_ext_data_len;
 
         let mut body = Vec::new();
-        body.extend_from_slice(&[0x03, 0x03]); // TLS 1.2 legacy version
-        body.extend_from_slice(&[0u8; 32]); // random
-        body.push(0); // session ID len
-        body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]); // cipher suite
-        body.extend_from_slice(&[0x01, 0x00]); // compression method
+        body.extend_from_slice(&[0x03, 0x03]);
+        body.extend_from_slice(&[0u8; 32]);
+        body.push(0);
+        body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]);
+        body.extend_from_slice(&[0x01, 0x00]);
         body.extend_from_slice(&(exts_len as u16).to_be_bytes());
         body.extend_from_slice(&TLS_EXT_SERVER_NAME.to_be_bytes());
         body.extend_from_slice(&(sni_ext_data_len as u16).to_be_bytes());

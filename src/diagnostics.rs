@@ -66,13 +66,12 @@ pub fn build_dns_query(domain: &str, record_type: RecordType) -> Result<Vec<u8>>
     Ok(msg.to_vec()?)
 }
 
-/// Minimal RFC 5389 STUN Binding Request (20 bytes) to probe outbound UDP health.
 fn build_stun_binding_request() -> [u8; 20] {
     let mut req = [0u8; 20];
-    req[0..2].copy_from_slice(&0x0001u16.to_be_bytes()); // Binding Request
-    req[2..4].copy_from_slice(&0x0000u16.to_be_bytes()); // Message length
-    req[4..8].copy_from_slice(&0x2112_A442u32.to_be_bytes()); // Magic cookie
-    req[8..20].copy_from_slice(b"viadnsprobe!"); // Transaction ID (12 bytes)
+    req[0..2].copy_from_slice(&0x0001u16.to_be_bytes());
+    req[2..4].copy_from_slice(&0x0000u16.to_be_bytes());
+    req[4..8].copy_from_slice(&0x2112_A442u32.to_be_bytes());
+    req[8..20].copy_from_slice(b"viadnsprobe!");
     req
 }
 

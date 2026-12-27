@@ -23,7 +23,6 @@ pub struct ProxyState {
     pub port: u16,
 }
 
-/// Restores the previous system HTTPS proxy configuration when dropped.
 pub struct ProxyGuard {
     target: String,
     previous: ProxyState,
@@ -104,8 +103,6 @@ pub(crate) fn should_disable_on_restore(state: &ProxyState, host: &str, port: u1
 pub(crate) mod win_proxy {
     use super::ProxyState;
 
-    /// Parses the HTTPS entry from a Windows `ProxyServer` registry string.
-    /// Supports both `"host:port"` and `"http=a:1;https=b:2"`.
     pub fn parse_https_proxy(proxy_enable: bool, raw: &str) -> ProxyState {
         if !proxy_enable {
             return ProxyState {
@@ -142,7 +139,6 @@ pub(crate) mod win_proxy {
         }
     }
 
-    /// Sets or replaces the `https=` entry while preserving unrelated protocol entries.
     pub fn upsert_https_entry(existing: &str, host: &str, port: u16) -> String {
         let new_entry = format!("https={host}:{port}");
         let trimmed = existing.trim();
@@ -164,7 +160,6 @@ pub(crate) mod win_proxy {
         parts.join(";")
     }
 
-    /// Removes the `https=` entry from a `ProxyServer` string, returning `None` if empty.
     pub fn remove_https_entry(existing: &str) -> Option<String> {
         let trimmed = existing.trim();
         if trimmed.is_empty() || !trimmed.contains('=') {

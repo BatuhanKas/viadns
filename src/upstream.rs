@@ -47,14 +47,12 @@ impl DohPool {
         Ok(Self { client, upstreams })
     }
 
-    /// Resolve raw DNS wire query using the healthiest, lowest-latency upstream first.
     pub async fn resolve(&self, wire_query: &[u8]) -> Result<(Vec<u8>, &str, Duration)> {
         let mut order: Vec<usize> = (0..self.upstreams.len()).collect();
         order.sort_by_key(|&i| {
             let u = &self.upstreams[i];
             let fails = u.consecutive_failures.load(Ordering::Relaxed) as u64;
             let lat = u.ewma_latency_us.load(Ordering::Relaxed);
-            // Penalize failing upstreams heavily while still allowing recovery.
             (fails.min(5), lat)
         });
 
