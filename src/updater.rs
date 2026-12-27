@@ -1,7 +1,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
@@ -291,22 +291,28 @@ fn install_windows_zip(
         return Err(anyhow!("Expand-Archive failed for {}", archive.display()));
     }
 
-    replace_windows_binary(
-        &extract_dir.join("viadns.exe"),
-        &install_dir.join("viadns.exe"),
-    )?;
+    // viadns.exe carries the version used by update checks, so it is replaced last: a failed
+    // tray replacement must leave the update available for a retry.
     if let Some(tray_path) = &tray_sibling {
         let new_tray = extract_dir.join("viadns-tray.exe");
         if new_tray.is_file() {
             replace_windows_binary(&new_tray, tray_path)?;
         }
-        if relaunch {
-            let cmd = format!(
-                "timeout /T 1 /NOBREAK >NUL & start \"\" \"{}\"",
-                tray_path.display()
-            );
-            let _ = Command::new("cmd").args(["/C", &cmd]).spawn();
-        }
+    }
+    replace_windows_binary(
+        &extract_dir.join("viadns.exe"),
+        &install_dir.join("viadns.exe"),
+    )?;
+
+    if let Some(tray_path) = tray_sibling.filter(|_| relaunch) {
+        // Spawned directly because cmd.exe misparses Rust's \"-escaped quotes and makes
+        // `start` fail with "Windows cannot find '\\'".
+        Command::new(&tray_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("failed to relaunch {}", tray_path.display()))?;
     }
 
     let _ = fs::remove_dir_all(tmp_dir);
@@ -317,13 +323,23 @@ fn replace_windows_binary(src: &Path, dest: &Path) -> Result<()> {
     if !src.is_file() {
         return Err(anyhow!("expected binary not found: {}", src.display()));
     }
+    let staged = PathBuf::from(format!("{}.new", dest.display()));
+    fs::copy(src, &staged).with_context(|| format!("failed to write {}", staged.display()))?;
+
     // Windows prevents overwriting a running .exe, but allows renaming it out of the way.
-    if dest.exists() {
-        let old = PathBuf::from(format!("{}.old", dest.display()));
+    let old = PathBuf::from(format!("{}.old", dest.display()));
+    let had_previous = dest.exists();
+    if had_previous {
         let _ = fs::remove_file(&old);
-        fs::rename(dest, &old)?;
+        fs::rename(dest, &old)
+            .with_context(|| format!("failed to move {} aside", dest.display()))?;
     }
-    fs::copy(src, dest)?;
+    if let Err(err) = fs::rename(&staged, dest) {
+        if had_previous {
+            let _ = fs::rename(&old, dest);
+        }
+        return Err(err).with_context(|| format!("failed to replace {}", dest.display()));
+    }
     Ok(())
 }
 
@@ -511,6 +527,25 @@ mod tests {
             detect_macos_app_bundle(Path::new("/usr/local/bin/viadns")),
             None
         );
+    }
+
+    #[test]
+    fn replaces_binary_and_keeps_previous_as_old() {
+        let dir = make_temp_dir().unwrap();
+        let src = dir.join("src.exe");
+        let dest = dir.join("viadns.exe");
+        fs::write(&src, "new").unwrap();
+        fs::write(&dest, "previous").unwrap();
+
+        replace_windows_binary(&src, &dest).unwrap();
+
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "new");
+        assert_eq!(
+            fs::read_to_string(dir.join("viadns.exe.old")).unwrap(),
+            "previous"
+        );
+        assert!(!dir.join("viadns.exe.new").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

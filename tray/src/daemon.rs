@@ -204,9 +204,26 @@ impl DaemonController {
     }
 
     pub fn install_update_and_relaunch(&mut self) -> Result<(), String> {
+        // Resolved before updating: Linux reports a "(deleted)" path once the binary is replaced.
+        let tray_exe =
+            env::current_exe().map_err(|e| format!("failed to locate viadns-tray: {e}"))?;
+        let was_running = self.is_running();
         self.stop();
+
+        let result = self
+            .install_update()
+            .and_then(|()| self.relaunch_tray(&tray_exe, was_running));
+        if result.is_err() && was_running {
+            let _ = self.start();
+        }
+        result
+    }
+
+    // The tray relaunches itself instead of passing --relaunch: a tray spawned by the updater
+    // would inherit its output pipes on Windows and block output() below indefinitely.
+    fn install_update(&self) -> Result<(), String> {
         let output = hidden_command(&self.binary)
-            .args(["update", "--relaunch"])
+            .arg("update")
             .output()
             .map_err(|e| format!("failed to run updater: {e}"))?;
         if output.status.success() {
@@ -215,6 +232,22 @@ impl DaemonController {
             let stderr = String::from_utf8_lossy(&output.stderr);
             Err(format!("update failed: {}", stderr.trim()))
         }
+    }
+
+    fn relaunch_tray(&self, tray_exe: &Path, start_daemon: bool) -> Result<(), String> {
+        let mut cmd = Command::new(tray_exe);
+        if start_daemon {
+            cmd.arg("--autostart");
+        }
+        if !self.global_bypass {
+            cmd.arg("--selective");
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("updated, but failed to relaunch viadns-tray: {e}"))
     }
 
     pub fn run_doctor_to_file(&self) -> Result<PathBuf, String> {

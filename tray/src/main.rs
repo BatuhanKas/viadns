@@ -129,6 +129,8 @@ fn main() {
                             return;
                         }
                         Err(err) => {
+                            was_running = controller.is_running();
+                            sync_ui(was_running, &tray, &icons, &status_item, &toggle_item);
                             let _ = tray.set_tooltip(Some(format!("viadns — {err}")));
                             if let Some(ver) = &update_available {
                                 update_item.set_text(format!("Update Available (v{ver})"));
