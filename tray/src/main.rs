@@ -82,7 +82,11 @@ fn main() {
         }
 
         if let tao::event::Event::NewEvents(StartCause::Init) = event {
-            let result = if autostart { controller.start() } else { Ok(()) };
+            let result = if autostart {
+                controller.start()
+            } else {
+                Ok(())
+            };
             was_running = controller.is_running();
             sync_ui(was_running, &tray, &icons, &status_item, &toggle_item);
             if let Err(err) = result {
