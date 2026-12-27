@@ -1751,7 +1751,7 @@ checksum = "0d4a1f349e2ec5ca1ec3dcaa1baae4dac542a45b9d7ea1778f88ab1ed96e48c9"
 
 [[package]]
 name = "viadns-tray"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "gtk",
  "image",
