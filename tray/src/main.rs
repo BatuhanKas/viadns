@@ -2,6 +2,8 @@
 
 mod daemon;
 mod icon;
+#[cfg(target_os = "windows")]
+mod single_instance;
 
 use std::time::{Duration, Instant};
 
@@ -14,6 +16,11 @@ use crate::daemon::DaemonController;
 use crate::icon::TrayIcons;
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    if !single_instance::acquire() {
+        return;
+    }
+
     #[cfg(target_os = "linux")]
     gtk::init().expect("failed to initialize GTK");
 
