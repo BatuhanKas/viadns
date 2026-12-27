@@ -3,9 +3,9 @@ set -euo pipefail
 
 # ==========================================
 # Edit these two values, then run ./release.sh
-# (Or pass them as args: ./release.sh 1.2.0 "Release message")
+# (Or pass them as args: ./release.sh 1.2.1 "Release message")
 # ==========================================
-VERSION="${1:-1.2.0}"
+VERSION="${1:-1.2.1}"
 RELEASE_MSG="${2:-Release v${VERSION}}"
 
 # Optional: set DRY_RUN=1 to preview without committing/tagging/pushing
