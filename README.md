@@ -14,13 +14,31 @@ Encrypted DNS + TLS SNI fragmentation in one tiny Rust binary, with a native men
 
 ---
 
-## Install (1 Command — macOS Apple Silicon)
+## Install (1 Command)
+
+### macOS (Apple Silicon)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/BatuhanKas/viadns/main/scripts/install.sh | bash
 ```
 
-That downloads `ViaDNS.app`, installs it to `/Applications`, clears Gatekeeper quarantine, and opens it right into your **top menu bar**. Click the **shield icon** → hit **Play**.
+Installs `ViaDNS.app` to `/Applications`, clears Gatekeeper quarantine, and opens it in your **top menu bar**.
+
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/BatuhanKas/viadns/main/scripts/install.ps1 | iex
+```
+
+Installs `viadns-tray.exe` + `viadns.exe` (no admin required), creates a Desktop shortcut, and launches the **bottom-right system tray** icon.
+
+### Linux (x86_64)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/BatuhanKas/viadns/main/scripts/install-linux.sh | bash
+```
+
+Installs `viadns` + `viadns-tray` to `~/.local/bin`, adds a launcher entry, and starts the **top bar tray** icon.
 
 ### Manual Download (GitHub Releases)
 

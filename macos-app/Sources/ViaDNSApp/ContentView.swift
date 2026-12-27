@@ -15,13 +15,7 @@ struct ContentView: View {
                 errorBanner(error)
             }
 
-            Picker("", selection: $model.selectedTab) {
-                ForEach(AppTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            tabBar
 
             Group {
                 switch model.selectedTab {
@@ -474,5 +468,35 @@ struct ContentView: View {
                             .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
                     )
             )
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 2) {
+            ForEach(AppTab.allCases) { tab in
+                let isSelected = model.selectedTab == tab
+
+                Button {
+                    model.selectedTab = tab
+                } label: {
+                    Text(tab.rawValue)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isSelected ? Color.accentColor : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.08))
+        )
     }
 }
