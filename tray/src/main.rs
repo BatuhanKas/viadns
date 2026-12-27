@@ -4,6 +4,8 @@ mod daemon;
 mod icon;
 #[cfg(target_os = "windows")]
 mod single_instance;
+#[cfg(target_os = "windows")]
+mod update_notice;
 
 use std::time::{Duration, Instant};
 
@@ -20,6 +22,8 @@ fn main() {
     if !single_instance::acquire() {
         return;
     }
+    #[cfg(target_os = "windows")]
+    update_notice::show_if_updated();
 
     #[cfg(target_os = "linux")]
     gtk::init().expect("failed to initialize GTK");

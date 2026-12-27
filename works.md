@@ -16,6 +16,11 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-27 — Windows Update Confirmation
+
+- `viadns-tray.exe` shows a native message box on its first launch after an update. It detects the updater's leftover `viadns-tray.exe.old`, so it also works when the previous version (v1.2.3) performs the relaunch.
+- Next: release v1.2.4 and verify the v1.2.3 → v1.2.4 update on a real Windows machine.
+
 ### 2026-12-27 — Windows App Icon & Updater Relaunch Fix
 
 - Windows executables shipped without any icon resource, so Explorer and the Desktop shortcut showed a generic icon. Added `assets/icon.ico` (16–256 px) and `tray/build.rs` (`winresource`) to embed it in `viadns-tray.exe`.
