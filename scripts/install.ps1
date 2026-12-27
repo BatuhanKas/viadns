@@ -21,15 +21,20 @@ try {
 
     $TrayExe = Join-Path $InstallDir "viadns-tray.exe"
 
-    # Create a Desktop shortcut for easy relaunching.
-    $Desktop = [Environment]::GetFolderPath("Desktop")
-    $ShortcutPath = Join-Path $Desktop "ViaDNS.lnk"
+    # The Start Menu shortcut is what makes ViaDNS show up as an app in Windows Search.
     $WshShell = New-Object -ComObject WScript.Shell
-    $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
-    $Shortcut.TargetPath = $TrayExe
-    $Shortcut.WorkingDirectory = $InstallDir
-    $Shortcut.Description = "ViaDNS encrypted DNS and DPI bypass proxy"
-    $Shortcut.Save()
+    foreach ($Folder in "Desktop", "Programs") {
+        $ShortcutPath = Join-Path ([Environment]::GetFolderPath($Folder)) "ViaDNS.lnk"
+        $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
+        $Shortcut.TargetPath = $TrayExe
+        $Shortcut.WorkingDirectory = $InstallDir
+        $Shortcut.IconLocation = "$TrayExe,0"
+        $Shortcut.Description = "ViaDNS encrypted DNS and DPI bypass proxy"
+        $Shortcut.Save()
+    }
+
+    # Explorer may keep showing the cached generic icon of an older install.
+    Start-Process -FilePath "ie4uinit.exe" -ArgumentList "-show" -ErrorAction SilentlyContinue
 
     Write-Host "Launching ViaDNS..."
     Start-Process -FilePath $TrayExe -WorkingDirectory $InstallDir

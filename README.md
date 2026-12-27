@@ -30,7 +30,7 @@ Installs `ViaDNS.app` to `/Applications`, clears Gatekeeper quarantine, and open
 irm https://raw.githubusercontent.com/BatuhanKas/viadns/main/scripts/install.ps1 | iex
 ```
 
-Installs `viadns-tray.exe` + `viadns.exe` (no admin required), creates a Desktop shortcut, and launches the **bottom-right system tray** icon.
+Installs `viadns-tray.exe` + `viadns.exe` (no admin required), creates Desktop and Start Menu shortcuts, and launches the **bottom-right system tray** icon.
 
 ### Linux (x86_64)
 
