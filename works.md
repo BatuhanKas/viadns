@@ -16,6 +16,16 @@ Chronological record of completed work, key decisions, and upcoming tasks for `v
 
 ## Log
 
+### 2026-12-27 — Windows App Icon & Updater Relaunch Fix
+
+- Windows executables shipped without any icon resource, so Explorer and the Desktop shortcut showed a generic icon. Added `assets/icon.ico` (16–256 px) and `tray/build.rs` (`winresource`) to embed it in `viadns-tray.exe`.
+- `scripts/install.ps1` now also creates a Start Menu shortcut, so Windows Search lists ViaDNS with its icon, and refreshes the Explorer icon cache.
+- Fixed the post-update `Windows cannot find '\\'` dialog: `cmd /C start` misparsed Rust's escaped quotes. The tray now relaunches itself directly, resuming protection and the bypass mode if it was running.
+- Windows binary replacement is staged with rollback, and `viadns.exe` is replaced last so a partial failure can be retried. A failed update restarts the daemon and keeps its error in the tray tooltip.
+- v1.2.2 and earlier still run the old relaunch code when updating, so that one update shows the dialog once and ViaDNS must be reopened manually.
+- Limited `viadns-tray.exe` to one instance per login session with a named mutex; a new instance waits up to 3 s so the post-update relaunch can take over from the exiting tray.
+- Next: confirm the icon, an update, and the single-instance check on a real Windows machine after the next release.
+
 ### 2026-12-27 — Linux & Windows One-Line Installers
 
 - Added `scripts/install-linux.sh` (installs `viadns` + `viadns-tray` to `~/.local/bin`, creates `.desktop` launcher, starts tray).
