@@ -10,6 +10,10 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(target_os = "windows")]
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const TRAY_VALUE: &str = "viadns-tray";
 
 pub struct DaemonController {
     binary: PathBuf,
@@ -107,6 +111,7 @@ impl DaemonController {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     pub fn is_service_installed(&self) -> bool {
         let Ok(output) = hidden_command(&self.binary)
             .args(["service", "status"])
@@ -118,6 +123,7 @@ impl DaemonController {
         text.contains("installed=true")
     }
 
+    #[cfg(not(target_os = "windows"))]
     pub fn set_service_installed(&self, enable: bool) -> Result<(), String> {
         let mut cmd = hidden_command(&self.binary);
         if enable {
@@ -138,6 +144,48 @@ impl DaemonController {
             Ok(())
         } else {
             Err(format!("service command exited with {status}"))
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn is_service_installed(&self) -> bool {
+        hidden_command(Path::new("reg"))
+            .args(["query", RUN_KEY, "/v", TRAY_VALUE])
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_service_installed(&self, enable: bool) -> Result<(), String> {
+        let _ = hidden_command(&self.binary)
+            .args(["service", "uninstall"])
+            .status();
+
+        let mut cmd = hidden_command(Path::new("reg"));
+        if enable {
+            let exe = env::current_exe().map_err(|e| e.to_string())?;
+            let mut value = format!("\"{}\" --autostart", exe.display());
+            if !self.global_bypass {
+                value.push_str(" --selective");
+            }
+            cmd.args(["add", RUN_KEY, "/v", TRAY_VALUE, "/t", "REG_SZ", "/d"])
+                .arg(value)
+                .arg("/f");
+        } else {
+            if !self.is_service_installed() {
+                return Ok(());
+            }
+            cmd.args(["delete", RUN_KEY, "/v", TRAY_VALUE, "/f"]);
+        }
+
+        let status = cmd
+            .status()
+            .map_err(|e| format!("failed to toggle auto-start: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("reg exited with {status}"))
         }
     }
 

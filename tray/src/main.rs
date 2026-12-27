@@ -19,11 +19,14 @@ fn main() {
 
     let icons = TrayIcons::load().expect("failed to load tray icons");
     let mut controller = DaemonController::new().expect("failed to locate viadns binary");
+    controller.global_bypass = !std::env::args().any(|a| a == "--selective");
+    let autostart = std::env::args().any(|a| a == "--autostart");
 
     let menu = Menu::new();
     let status_item = MenuItem::new("viadns — Stopped", false, None);
     let toggle_item = MenuItem::new("Start", true, None);
-    let bypass_all_item = CheckMenuItem::new("Global DPI Bypass", true, true, None);
+    let bypass_all_item =
+        CheckMenuItem::new("Global DPI Bypass", true, controller.global_bypass, None);
     let autostart_item = CheckMenuItem::new(
         "Auto-start at Login",
         true,
@@ -79,8 +82,12 @@ fn main() {
         }
 
         if let tao::event::Event::NewEvents(StartCause::Init) = event {
-            // Start cleanly in stopped state or let user click Start from the tray.
-            sync_ui(false, &tray, &icons, &status_item, &toggle_item);
+            let result = if autostart { controller.start() } else { Ok(()) };
+            was_running = controller.is_running();
+            sync_ui(was_running, &tray, &icons, &status_item, &toggle_item);
+            if let Err(err) = result {
+                let _ = tray.set_tooltip(Some(format!("viadns — {err}")));
+            }
         }
 
         while let Ok(menu_event) = menu_rx.try_recv() {
