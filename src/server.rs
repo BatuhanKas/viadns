@@ -45,10 +45,11 @@ impl DnsServer {
             cache,
         } = self;
 
-        let udp_task = {
+        // Not spawned, so dropping this future closes both sockets.
+        let udp_loop = {
             let pool = Arc::clone(&pool);
             let cache = Arc::clone(&cache);
-            tokio::spawn(async move {
+            async move {
                 let mut buf = vec![0u8; 4096];
                 loop {
                     match udp.recv_from(&mut buf).await {
@@ -70,10 +71,10 @@ impl DnsServer {
                         }
                     }
                 }
-            })
+            }
         };
 
-        let tcp_task = tokio::spawn(async move {
+        let tcp_loop = async move {
             loop {
                 match tcp.accept().await {
                     Ok((stream, peer)) => {
@@ -90,11 +91,11 @@ impl DnsServer {
                     }
                 }
             }
-        });
+        };
 
         tokio::select! {
-            _ = udp_task => {}
-            _ = tcp_task => {}
+            () = udp_loop => {}
+            () = tcp_loop => {}
         }
 
         Ok(())
