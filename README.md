@@ -40,7 +40,7 @@ Installs `viadns-tray.exe` + `viadns.exe` (no admin required), creates Desktop a
 curl -fsSL https://raw.githubusercontent.com/BatuhanKas/viadns/main/scripts/install-linux.sh | bash
 ```
 
-Installs `viadns` + `viadns-tray` to `~/.local/bin`, adds a launcher entry, and starts the **top bar tray** icon.
+Installs `viadns` + `viadns-tray` to `~/.local/bin`, adds a launcher entry, and starts the **top bar tray** icon. Needs Ubuntu 20.04, Debian 11, or newer and `libayatana-appindicator3`; GNOME outside Ubuntu also needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
 
 ### Manual Download (GitHub Releases)
 
