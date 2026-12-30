@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod daemon;
+#[cfg(target_os = "windows")]
+mod dialog;
 mod icon;
 #[cfg(target_os = "windows")]
 mod single_instance;
