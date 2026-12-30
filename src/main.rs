@@ -181,19 +181,32 @@ async fn main() -> Result<()> {
 
     let pool = Arc::new(DohPool::new(cfg.upstreams.clone(), cfg.timeout)?);
     let cache = Arc::new(DnsCache::new(cfg.cache_capacity, cfg.min_ttl, cfg.max_ttl));
-    let dns_server = DnsServer::new(cfg.listen_addr, Arc::clone(&pool), Arc::clone(&cache));
+    let dns_server =
+        DnsServer::bind(cfg.listen_addr, Arc::clone(&pool), Arc::clone(&cache)).await?;
 
-    let mut proxy_guard = if cli.system_proxy {
-        if let Some(proxy_cfg) = &cfg.proxy {
-            let target = platform::resolve_target(cli.service.as_deref())?;
-            let host = proxy_cfg.listen_addr.ip().to_string();
-            let port = proxy_cfg.listen_addr.port();
-            Some(ProxyGuard::enable(&target, &host, port)?)
-        } else {
-            None
+    let mut proxy_guard = None;
+    let proxy_server = match cfg.proxy {
+        Some(proxy_cfg) => {
+            let matcher = DomainMatcher::new(proxy_cfg.bypass_all, proxy_cfg.bypass_domains);
+            let server = ProxyServer::bind(
+                proxy_cfg.listen_addr,
+                pool,
+                cache,
+                Arc::new(matcher),
+                proxy_cfg.chunk_size,
+            )
+            .await?;
+            // Only after both ports are bound: a second instance that cannot listen must not
+            // touch the system proxy the first one is using.
+            if cli.system_proxy {
+                let target = platform::resolve_target(cli.service.as_deref())?;
+                let host = proxy_cfg.listen_addr.ip().to_string();
+                let port = proxy_cfg.listen_addr.port();
+                proxy_guard = Some(ProxyGuard::enable(&target, &host, port)?);
+            }
+            Some(server)
         }
-    } else {
-        None
+        None => None,
     };
 
     let shutdown = async {
@@ -206,19 +219,7 @@ async fn main() -> Result<()> {
         Ok(())
     };
 
-    let result = if let Some(proxy_cfg) = cfg.proxy {
-        let matcher = Arc::new(DomainMatcher::new(
-            proxy_cfg.bypass_all,
-            proxy_cfg.bypass_domains,
-        ));
-        let proxy_server = ProxyServer::new(
-            proxy_cfg.listen_addr,
-            Arc::clone(&pool),
-            Arc::clone(&cache),
-            matcher,
-            proxy_cfg.chunk_size,
-        );
-
+    let result = if let Some(proxy_server) = proxy_server {
         tokio::select! {
             res = dns_server.run() => res,
             res = proxy_server.run() => res,

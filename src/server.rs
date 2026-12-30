@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use hickory_proto::op::{Message, ResponseCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -12,30 +12,42 @@ use crate::cache::DnsCache;
 use crate::upstream::DohPool;
 
 pub struct DnsServer {
-    listen_addr: SocketAddr,
+    udp: Arc<UdpSocket>,
+    tcp: TcpListener,
     pool: Arc<DohPool>,
     cache: Arc<DnsCache>,
 }
 
 impl DnsServer {
-    pub fn new(listen_addr: SocketAddr, pool: Arc<DohPool>, cache: Arc<DnsCache>) -> Self {
-        Self {
-            listen_addr,
+    pub async fn bind(
+        listen_addr: SocketAddr,
+        pool: Arc<DohPool>,
+        cache: Arc<DnsCache>,
+    ) -> Result<Self> {
+        let context = || format!("cannot listen for DNS on {listen_addr}");
+        let udp = UdpSocket::bind(listen_addr).await.with_context(context)?;
+        let tcp = TcpListener::bind(listen_addr).await.with_context(context)?;
+        info!(addr = %listen_addr, "viadns listening on UDP and TCP");
+
+        Ok(Self {
+            udp: Arc::new(udp),
+            tcp,
             pool,
             cache,
-        }
+        })
     }
 
     pub async fn run(self) -> Result<()> {
-        let udp = Arc::new(UdpSocket::bind(self.listen_addr).await?);
-        let tcp = TcpListener::bind(self.listen_addr).await?;
-
-        info!(addr = %self.listen_addr, "viadns listening on UDP and TCP");
+        let Self {
+            udp,
+            tcp,
+            pool,
+            cache,
+        } = self;
 
         let udp_task = {
-            let udp = Arc::clone(&udp);
-            let pool = Arc::clone(&self.pool);
-            let cache = Arc::clone(&self.cache);
+            let pool = Arc::clone(&pool);
+            let cache = Arc::clone(&cache);
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 4096];
                 loop {
@@ -61,28 +73,24 @@ impl DnsServer {
             })
         };
 
-        let tcp_task = {
-            let pool = Arc::clone(&self.pool);
-            let cache = Arc::clone(&self.cache);
-            tokio::spawn(async move {
-                loop {
-                    match tcp.accept().await {
-                        Ok((stream, peer)) => {
-                            let pool = Arc::clone(&pool);
-                            let cache = Arc::clone(&cache);
-                            tokio::spawn(async move {
-                                if let Err(e) = handle_tcp_conn(stream, pool, cache).await {
-                                    debug!(%peer, error = %e, "TCP connection ended");
-                                }
-                            });
-                        }
-                        Err(e) => {
-                            warn!(error = %e, "TCP accept error");
-                        }
+        let tcp_task = tokio::spawn(async move {
+            loop {
+                match tcp.accept().await {
+                    Ok((stream, peer)) => {
+                        let pool = Arc::clone(&pool);
+                        let cache = Arc::clone(&cache);
+                        tokio::spawn(async move {
+                            if let Err(e) = handle_tcp_conn(stream, pool, cache).await {
+                                debug!(%peer, error = %e, "TCP connection ended");
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "TCP accept error");
                     }
                 }
-            })
-        };
+            }
+        });
 
         tokio::select! {
             _ = udp_task => {}

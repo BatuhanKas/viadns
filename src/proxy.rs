@@ -4,7 +4,7 @@ use std::str::FromStr;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use hickory_proto::op::{Message, MessageType, OpCode, Query};
 use hickory_proto::rr::{Name, RData, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -49,7 +49,7 @@ impl SplitIntolerantHosts {
 }
 
 pub struct ProxyServer {
-    listen_addr: SocketAddr,
+    listener: TcpListener,
     pool: Arc<DohPool>,
     cache: Arc<DnsCache>,
     matcher: Arc<DomainMatcher>,
@@ -57,29 +57,32 @@ pub struct ProxyServer {
 }
 
 impl ProxyServer {
-    pub fn new(
+    pub async fn bind(
         listen_addr: SocketAddr,
         pool: Arc<DohPool>,
         cache: Arc<DnsCache>,
         matcher: Arc<DomainMatcher>,
         chunk_size: usize,
-    ) -> Self {
-        Self {
-            listen_addr,
+    ) -> Result<Self> {
+        let listener = TcpListener::bind(listen_addr)
+            .await
+            .with_context(|| format!("cannot listen for proxy connections on {listen_addr}"))?;
+        info!(addr = %listen_addr, chunk_size, "viadns DPI proxy listening");
+
+        Ok(Self {
+            listener,
             pool,
             cache,
             matcher,
             chunk_size,
-        }
+        })
     }
 
     pub async fn run(self) -> Result<()> {
-        let listener = TcpListener::bind(self.listen_addr).await?;
-        info!(addr = %self.listen_addr, chunk_size = self.chunk_size, "viadns DPI proxy listening");
         let intolerant_hosts = Arc::new(SplitIntolerantHosts::default());
 
         loop {
-            match listener.accept().await {
+            match self.listener.accept().await {
                 Ok((stream, peer)) => {
                     let pool = Arc::clone(&self.pool);
                     let cache = Arc::clone(&self.cache);
