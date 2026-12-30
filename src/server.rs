@@ -128,7 +128,11 @@ async fn handle_tcp_conn(
     }
 }
 
-async fn handle_query(packet: &[u8], pool: &DohPool, cache: &DnsCache) -> Option<Vec<u8>> {
+pub(crate) async fn handle_query(
+    packet: &[u8],
+    pool: &DohPool,
+    cache: &DnsCache,
+) -> Option<Vec<u8>> {
     let start = Instant::now();
     let query = Message::from_vec(packet).ok()?;
     let qname = query

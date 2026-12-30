@@ -26,7 +26,7 @@ const TLS_RECORD_HANDSHAKE: u8 = 0x16;
 
 /// Hosts whose servers reject a ClientHello split across TLS records.
 #[derive(Default)]
-struct SplitIntolerantHosts(RwLock<HashSet<String>>);
+pub(crate) struct SplitIntolerantHosts(RwLock<HashSet<String>>);
 
 impl SplitIntolerantHosts {
     fn contains(&self, host: &str) -> bool {
@@ -277,7 +277,7 @@ fn rewrite_http_request(request: &[u8]) -> Option<(String, u16, Vec<u8>)> {
 /// Sends the ClientHello split across TLS records, or intact for hosts known to reject that.
 /// If the server does not answer with a handshake, reconnects and tries the other form.
 /// Returns the usable connection and any server bytes already read from it.
-async fn send_client_hello(
+pub(crate) async fn send_client_hello(
     mut upstream: TcpStream,
     host: &str,
     hello: &[u8],
