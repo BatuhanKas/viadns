@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ const FIRST_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(3);
 const RETRY_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REMEMBERED_HOSTS: usize = 4096;
 const TLS_RECORD_HANDSHAKE: u8 = 0x16;
+const CONNECT_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
 /// Hosts whose servers reject a ClientHello split across TLS records.
 #[derive(Default)]
@@ -54,6 +56,7 @@ pub struct ProxyServer {
     cache: Arc<DnsCache>,
     matcher: Arc<DomainMatcher>,
     chunk_size: usize,
+    relay_only: Arc<AtomicBool>,
 }
 
 impl ProxyServer {
@@ -75,7 +78,13 @@ impl ProxyServer {
             cache,
             matcher,
             chunk_size,
+            relay_only: Arc::default(),
         })
+    }
+
+    /// Once set, new connections are passed through as if there were no proxy.
+    pub fn relay_only_switch(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.relay_only)
     }
 
     pub async fn run(self) -> Result<()> {
@@ -89,6 +98,7 @@ impl ProxyServer {
                     let matcher = Arc::clone(&self.matcher);
                     let intolerant_hosts = Arc::clone(&intolerant_hosts);
                     let chunk_size = self.chunk_size;
+                    let relay_only = self.relay_only.load(Ordering::Relaxed);
                     tokio::spawn(async move {
                         if let Err(err) = handle_client(
                             stream,
@@ -97,6 +107,7 @@ impl ProxyServer {
                             matcher,
                             intolerant_hosts,
                             chunk_size,
+                            relay_only,
                         )
                         .await
                         {
@@ -119,6 +130,7 @@ async fn handle_client(
     matcher: Arc<DomainMatcher>,
     intolerant_hosts: Arc<SplitIntolerantHosts>,
     chunk_size: usize,
+    relay_only: bool,
 ) -> Result<()> {
     let _ = client.set_nodelay(true);
 
@@ -151,6 +163,13 @@ async fn handle_client(
         return Ok(());
     };
 
+    if relay_only {
+        let mut upstream = connect_directly(&mut client, &host, port).await?;
+        client.write_all(CONNECT_ESTABLISHED).await?;
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        return Ok(());
+    }
+
     let ip = match resolve_host(&host, &pool, &cache).await {
         Ok(ip) => ip,
         Err(err) => {
@@ -180,9 +199,7 @@ async fn handle_client(
     };
     let _ = upstream.set_nodelay(true);
 
-    client
-        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        .await?;
+    client.write_all(CONNECT_ESTABLISHED).await?;
 
     if matcher.should_bypass(&host) {
         let mut first = vec![0u8; 4096];
@@ -209,31 +226,37 @@ async fn handle_client(
     Ok(())
 }
 
-/// Plain HTTP uses the system resolver, as it would without a proxy, so LAN hostnames and
-/// captive portals keep working.
 async fn relay_http_request(
     mut client: TcpStream,
     host: &str,
     port: u16,
     request: &[u8],
 ) -> Result<()> {
+    let mut upstream = connect_directly(&mut client, host, port).await?;
+    upstream.write_all(request).await?;
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    Ok(())
+}
+
+/// Connects the way an app without a proxy would. Using the system resolver keeps LAN hostnames
+/// and captive portals working.
+async fn connect_directly(client: &mut TcpStream, host: &str, port: u16) -> Result<TcpStream> {
     let connected = timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
         .await
         .map_err(|_| anyhow!("connect timeout to {host}:{port}"))
         .and_then(|res| res.map_err(Into::into));
-    let mut upstream = match connected {
-        Ok(stream) => stream,
+    match connected {
+        Ok(stream) => {
+            let _ = stream.set_nodelay(true);
+            Ok(stream)
+        }
         Err(err) => {
             let _ = client
                 .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
                 .await;
-            return Err(err);
+            Err(err)
         }
-    };
-    let _ = upstream.set_nodelay(true);
-    upstream.write_all(request).await?;
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
-    Ok(())
+    }
 }
 
 /// Turns a proxy request (`GET http://host/path`) into the form origin servers expect.
@@ -421,7 +444,7 @@ async fn query_record(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use super::*;
 
@@ -528,15 +551,7 @@ mod tests {
         assert_eq!(target("http:///x"), None);
     }
 
-    #[tokio::test]
-    async fn relays_server_first_protocols_without_waiting_for_client() {
-        let remote = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let remote_addr = remote.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut stream, _) = remote.accept().await.unwrap();
-            stream.write_all(b"220 ready").await.unwrap();
-        });
-
+    async fn connect_through_proxy(target: &str, relay_only: bool) -> TcpStream {
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut client = TcpStream::connect(proxy.local_addr().unwrap())
             .await
@@ -551,10 +566,41 @@ mod tests {
             Arc::new(DomainMatcher::new(true, Vec::new())),
             Arc::default(),
             3,
+            relay_only,
         ));
-
-        let request = format!("CONNECT {remote_addr} HTTP/1.1\r\n\r\n");
+        let request = format!("CONNECT {target} HTTP/1.1\r\n\r\n");
         client.write_all(request.as_bytes()).await.unwrap();
+        client
+    }
+
+    #[tokio::test]
+    async fn relay_only_passes_hello_through_unsplit_and_without_doh() {
+        let (addr, connections) = spawn_tls_peer(Peer::RejectsSplitHello).await;
+        let target = format!("localhost:{}", addr.port());
+        let mut client = connect_through_proxy(&target, true).await;
+
+        let mut established = vec![0u8; CONNECT_ESTABLISHED.len()];
+        client.read_exact(&mut established).await.unwrap();
+        assert_eq!(established, CONNECT_ESTABLISHED);
+
+        let hello = crate::dpi::tests::build_client_hello("discord.com");
+        client.write_all(&hello).await.unwrap();
+        let mut response = vec![0u8; SERVER_HELLO.len()];
+        client.read_exact(&mut response).await.unwrap();
+        assert_eq!(response, SERVER_HELLO);
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn relays_server_first_protocols_without_waiting_for_client() {
+        let remote = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let remote_addr = remote.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = remote.accept().await.unwrap();
+            stream.write_all(b"220 ready").await.unwrap();
+        });
+
+        let mut client = connect_through_proxy(&remote_addr.to_string(), false).await;
         let mut reply = String::new();
         timeout(Duration::from_secs(2), client.read_to_string(&mut reply))
             .await

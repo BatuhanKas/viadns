@@ -1,5 +1,6 @@
 mod cache;
 mod config;
+mod control;
 mod diagnostics;
 mod dpi;
 mod platform;
@@ -10,6 +11,8 @@ mod updater;
 mod upstream;
 
 use std::net::SocketAddr;
+use std::pin::pin;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +23,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::cache::DnsCache;
 use crate::config::{Config, ProxyConfig};
+use crate::control::{Command, Control};
 use crate::dpi::DomainMatcher;
 use crate::platform::ProxyGuard;
 use crate::proxy::ProxyServer;
@@ -78,6 +82,10 @@ struct Cli {
     /// Explicit OS proxy target (e.g. Wi-Fi on macOS, gnome/kde6 on Linux); auto-detected if omitted
     #[arg(long)]
     service: Option<String>,
+
+    /// Take commands from the owning app on stdin: "stop" keeps only a plain relay, EOF exits
+    #[arg(long, hide = true, default_value_t = false)]
+    control_stdin: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -209,27 +217,40 @@ async fn main() -> Result<()> {
         None => None,
     };
 
-    let shutdown = async {
-        wait_for_shutdown().await;
-        info!("shutdown signal received");
+    let relay_only = proxy_server.as_ref().map(ProxyServer::relay_only_switch);
+    let mut control = Control::new(cli.control_stdin);
+    let lifecycle = async {
+        let mut shutdown = pin!(wait_for_shutdown());
+        let command = tokio::select! {
+            res = dns_server.run() => return res,
+            () = &mut shutdown => Command::Exit,
+            command = control.next() => command,
+        };
         // Restore while still listening, otherwise apps reconnect to a closed proxy port.
         if let Some(guard) = proxy_guard.as_mut() {
             guard.restore();
         }
+
+        if let (Command::Stop, Some(relay_only)) = (command, relay_only) {
+            // Apps started while protected keep using the proxy address until they restart.
+            relay_only.store(true, Ordering::Relaxed);
+            info!("protection off, relaying connections unchanged");
+            tokio::select! {
+                () = shutdown => {}
+                () = async { while control.next().await != Command::Exit {} } => {}
+            }
+        }
+        info!("shutting down");
         Ok(())
     };
 
     let result = if let Some(proxy_server) = proxy_server {
         tokio::select! {
-            res = dns_server.run() => res,
             res = proxy_server.run() => res,
-            res = shutdown => res,
+            res = lifecycle => res,
         }
     } else {
-        tokio::select! {
-            res = dns_server.run() => res,
-            res = shutdown => res,
-        }
+        lifecycle.await
     };
 
     if let Some(guard) = proxy_guard.as_mut() {
