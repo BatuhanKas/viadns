@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" alt="ViaDNS logo" width="112">
+
 # viadns
 
 **Bypass ISP blocks (Discord, Roblox, etc.) on macOS, Windows, and Linux. Written in Rust.**
