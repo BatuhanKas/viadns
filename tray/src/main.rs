@@ -5,6 +5,8 @@ mod daemon;
 mod dialog;
 mod icon;
 #[cfg(target_os = "windows")]
+mod quit_prompt;
+#[cfg(target_os = "windows")]
 mod single_instance;
 #[cfg(target_os = "windows")]
 mod update_notice;
@@ -79,6 +81,8 @@ fn main() {
     let mut last_poll = Instant::now();
     let mut update_rx = Some(controller.spawn_update_check());
     let mut update_available: Option<String> = None;
+    #[cfg(target_os = "windows")]
+    let mut quit_answer: Option<std::sync::mpsc::Receiver<bool>> = None;
 
     let toggle_id = toggle_item.id().clone();
     let bypass_id = bypass_all_item.id().clone();
@@ -123,7 +127,7 @@ fn main() {
             } else if menu_event.id == bypass_id {
                 controller.global_bypass = bypass_all_item.is_checked();
                 if controller.is_running() {
-                    controller.stop();
+                    controller.shut_down();
                     let _ = controller.start();
                 }
                 let running = controller.is_running();
@@ -167,7 +171,22 @@ fn main() {
                 was_running = false;
                 sync_ui(false, &tray, &icons, &status_item, &toggle_item);
             } else if menu_event.id == quit_id {
-                controller.stop();
+                #[cfg(target_os = "windows")]
+                if controller.has_process() {
+                    quit_answer.get_or_insert_with(quit_prompt::ask);
+                    continue;
+                }
+                controller.shut_down();
+                *control_flow = ControlFlow::Exit;
+                return;
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        if let Some(Ok(confirmed)) = quit_answer.as_ref().map(|answer| answer.try_recv()) {
+            quit_answer = None;
+            if confirmed {
+                controller.shut_down();
                 *control_flow = ControlFlow::Exit;
                 return;
             }

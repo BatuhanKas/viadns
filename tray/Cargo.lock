@@ -1761,7 +1761,6 @@ version = "1.2.5"
 dependencies = [
  "gtk",
  "image",
- "libc",
  "tao",
  "tray-icon",
  "windows-sys 0.61.2",

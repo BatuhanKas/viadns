@@ -1,8 +1,8 @@
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
@@ -18,6 +18,7 @@ const TRAY_VALUE: &str = "viadns-tray";
 pub struct DaemonController {
     binary: PathBuf,
     child: Option<Child>,
+    protecting: bool,
     pub global_bypass: bool,
 }
 
@@ -28,11 +29,17 @@ impl DaemonController {
         Ok(Self {
             binary,
             child: None,
+            protecting: false,
             global_bypass: true,
         })
     }
 
     pub fn is_running(&mut self) -> bool {
+        self.has_process() && self.protecting
+    }
+
+    /// Also true after `stop`, while viadns only relays connections.
+    pub fn has_process(&mut self) -> bool {
         if let Some(child) = self.child.as_mut() {
             match child.try_wait() {
                 Ok(None) => return true,
@@ -46,13 +53,14 @@ impl DaemonController {
         if self.is_running() {
             return Ok(());
         }
+        self.shut_down();
 
         let mut cmd = hidden_command(&self.binary);
-        cmd.arg("--system-proxy");
+        cmd.args(["--system-proxy", "--control-stdin"]);
         if !self.global_bypass {
             cmd.arg("--selective");
         }
-        cmd.stdin(Stdio::null())
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
@@ -60,41 +68,37 @@ impl DaemonController {
             .spawn()
             .map_err(|e| format!("failed to start viadns: {e}"))?;
         self.child = Some(child);
+        self.protecting = true;
         Ok(())
     }
 
+    /// Turns protection off. viadns keeps relaying for apps that still use the proxy address.
     pub fn stop(&mut self) {
+        self.protecting = false;
+        let stdin = self.child.as_mut().and_then(|child| child.stdin.as_mut());
+        if stdin.is_none_or(|stdin| stdin.write_all(b"stop\n").is_err()) {
+            self.shut_down();
+        }
+    }
+
+    pub fn shut_down(&mut self) {
+        self.protecting = false;
         let Some(mut child) = self.child.take() else {
             return;
         };
 
-        #[cfg(unix)]
-        {
-            // SIGINT triggers viadns ProxyGuard::restore() before exit.
-            let pid = child.id() as libc::pid_t;
-            unsafe {
-                libc::kill(pid, libc::SIGINT);
+        // Closing stdin makes viadns restore the system proxy and exit.
+        drop(child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                return;
             }
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < deadline {
-                if let Ok(Some(_)) = child.try_wait() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(40));
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = self.restore_proxy();
+            std::thread::sleep(Duration::from_millis(20));
         }
-
-        #[cfg(windows)]
-        {
-            // TerminateProcess bypasses Ctrl+C handlers, so clear the proxy explicitly. Do it first,
-            // otherwise apps losing their tunnels reconnect to a closed proxy port.
-            let _ = self.restore_proxy();
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        let _ = self.restore_proxy();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     pub fn restore_proxy(&self) -> Result<(), String> {
@@ -246,7 +250,7 @@ impl DaemonController {
         let tray_exe =
             env::current_exe().map_err(|e| format!("failed to locate viadns-tray: {e}"))?;
         let was_running = self.is_running();
-        self.stop();
+        self.shut_down();
 
         let result = self
             .install_update()
@@ -311,7 +315,7 @@ impl DaemonController {
 
 impl Drop for DaemonController {
     fn drop(&mut self) {
-        self.stop();
+        self.shut_down();
     }
 }
 
@@ -433,5 +437,38 @@ mod tests {
         assert!(entry.starts_with("[Desktop Entry]\nType=Application\n"));
         assert!(entry.contains("Exec=\"/home/a b/.local/bin/viadns-tray\" --autostart\n"));
         assert!(autostart_entry(exe, false).contains("--autostart --selective\n"));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn stop_keeps_the_process_until_shut_down() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = env::temp_dir().join(format!("viadns-tray-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("log");
+        let binary = dir.join("viadns");
+        let script = format!(
+            "#!/bin/sh\nwhile read -r line; do echo \"$line\"; done > '{0}'\necho exit >> '{0}'\n",
+            log.display()
+        );
+        fs::write(&binary, script).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut controller = DaemonController {
+            binary,
+            child: None,
+            protecting: false,
+            global_bypass: true,
+        };
+
+        controller.start().unwrap();
+        assert!(controller.is_running());
+        controller.stop();
+        assert!(!controller.is_running());
+        assert!(controller.has_process());
+        controller.shut_down();
+        assert!(!controller.has_process());
+        assert_eq!(fs::read_to_string(&log).unwrap(), "stop\nexit\n");
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
