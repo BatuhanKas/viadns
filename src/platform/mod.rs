@@ -196,6 +196,22 @@ pub(crate) mod win_proxy {
 pub(crate) mod linux_proxy {
     use super::ProxyState;
 
+    /// KDE systems often ship `gsettings` too, so the running desktop decides which comes first.
+    pub fn detect_target(desktop: &str, has: impl Fn(&str) -> bool) -> Option<&'static str> {
+        const GNOME: (&str, &str) = ("gsettings", "gnome");
+        const KDE6: (&str, &str) = ("kwriteconfig6", "kde6");
+        const KDE5: (&str, &str) = ("kwriteconfig5", "kde5");
+        let order = if desktop.split(':').any(|d| d.eq_ignore_ascii_case("KDE")) {
+            [KDE6, KDE5, GNOME]
+        } else {
+            [GNOME, KDE6, KDE5]
+        };
+        order
+            .into_iter()
+            .find(|(tool, _)| has(tool))
+            .map(|(_, target)| target)
+    }
+
     pub fn parse_gsettings_https(mode: &str, host: &str, port: &str) -> ProxyState {
         let clean_mode = strip_gsettings_quotes(mode);
         let clean_host = strip_gsettings_quotes(host);
@@ -277,6 +293,22 @@ mod tests {
             win_proxy::remove_https_entry("http=10.0.0.1:3128;https=127.0.0.1:8080"),
             Some("http=10.0.0.1:3128".to_string())
         );
+    }
+
+    #[test]
+    fn detects_linux_proxy_backend_from_desktop() {
+        let detect = |desktop, tools: &[&str]| {
+            linux_proxy::detect_target(desktop, |tool| tools.contains(&tool))
+        };
+        assert_eq!(detect("KDE", &["gsettings", "kwriteconfig6"]), Some("kde6"));
+        assert_eq!(detect("KDE", &["gsettings", "kwriteconfig5"]), Some("kde5"));
+        assert_eq!(detect("KDE", &["gsettings"]), Some("gnome"));
+        assert_eq!(
+            detect("ubuntu:GNOME", &["gsettings", "kwriteconfig6"]),
+            Some("gnome")
+        );
+        assert_eq!(detect("", &["kwriteconfig5"]), Some("kde5"));
+        assert_eq!(detect("KDE", &[]), None);
     }
 
     #[test]

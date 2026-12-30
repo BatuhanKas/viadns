@@ -2,7 +2,7 @@ use std::process::Command;
 
 use anyhow::{anyhow, Result};
 
-use super::linux_proxy::parse_gsettings_https;
+use super::linux_proxy::{detect_target, parse_gsettings_https};
 use super::ProxyState;
 
 const PROXY_SCHEMA: &str = "org.gnome.system.proxy";
@@ -12,18 +12,12 @@ pub fn resolve_target(explicit: Option<&str>) -> Result<String> {
     if let Some(name) = explicit {
         return Ok(name.to_string());
     }
-    if command_exists("gsettings") {
-        return Ok("gnome".to_string());
-    }
-    if command_exists("kwriteconfig6") {
-        return Ok("kde6".to_string());
-    }
-    if command_exists("kwriteconfig5") {
-        return Ok("kde5".to_string());
-    }
-    Err(anyhow!(
-        "no supported desktop proxy backend found (gsettings/kwriteconfig). Run without --system-proxy and export HTTPS_PROXY=http://127.0.0.1:8080"
-    ))
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    detect_target(&desktop, command_exists)
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| anyhow!(
+            "no supported desktop proxy backend found (gsettings/kwriteconfig). Run without --system-proxy and export HTTPS_PROXY=http://127.0.0.1:8080"
+        ))
 }
 
 pub fn get_https_proxy(target: &str) -> Result<ProxyState> {
@@ -110,6 +104,7 @@ pub fn set_https_proxy(target: &str, host: &str, port: u16) -> Result<()> {
                     &value,
                 ],
             )?;
+            notify_kde();
             Ok(())
         }
         other => Err(anyhow!("unsupported Linux proxy target '{other}'")),
@@ -140,10 +135,24 @@ pub fn disable_https_proxy(target: &str) -> Result<()> {
                     "0",
                 ],
             )?;
+            notify_kde();
             Ok(())
         }
         other => Err(anyhow!("unsupported Linux proxy target '{other}'")),
     }
+}
+
+/// Asks running KDE apps to reload their proxy settings.
+fn notify_kde() {
+    let _ = run_cmd(
+        "dbus-send",
+        &[
+            "--type=signal",
+            "/KIO/Scheduler",
+            "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+            "string:",
+        ],
+    );
 }
 
 fn parse_kde_https(proxy_type: &str, raw: &str) -> ProxyState {
