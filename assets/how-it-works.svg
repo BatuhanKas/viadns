@@ -5,41 +5,41 @@
     <text x="36" y="196" fill="#FF8A8A">With ViaDNS</text>
   </g>
   <g fill="none" stroke-width="3" stroke-linecap="round">
-    <path d="M166 98H436" stroke="#7A6787"/>
-    <path d="M604 98H704" stroke="#4A3A56" stroke-dasharray="2 10"/>
-    <path d="M166 250H236M366 250H436M604 250H700" stroke="#FF6B6B"/>
-    <path d="M692 242L702 250L692 258" stroke="#FF6B6B" stroke-linejoin="round"/>
+    <path d="M146 98H500" stroke="#7A6787"/>
+    <path d="M676 98H728" stroke="#4A3A56" stroke-dasharray="2 10"/>
+    <path d="M146 250H186M296 250H500M668 250H722" stroke="#FF6B6B"/>
+    <path d="M714 242L724 250L714 258" stroke="#FF6B6B" stroke-linejoin="round"/>
   </g>
   <g fill="#33213F">
-    <rect x="36" y="66" width="130" height="64" rx="14"/>
-    <rect x="436" y="66" width="168" height="64" rx="14"/>
-    <rect x="36" y="218" width="130" height="64" rx="14"/>
-    <rect x="436" y="218" width="168" height="64" rx="14"/>
-    <rect x="714" y="218" width="130" height="64" rx="14"/>
+    <rect x="36" y="66" width="110" height="64" rx="14"/>
+    <rect x="500" y="66" width="168" height="64" rx="14"/>
+    <rect x="36" y="218" width="110" height="64" rx="14"/>
+    <rect x="500" y="218" width="168" height="64" rx="14"/>
+    <rect x="734" y="218" width="110" height="64" rx="14"/>
   </g>
-  <rect x="714" y="66" width="130" height="64" rx="14" fill="none" stroke="#4A3A56" stroke-width="2" stroke-dasharray="6 6"/>
-  <rect x="236" y="218" width="130" height="64" rx="14" fill="#C93A7C"/>
+  <rect x="734" y="66" width="110" height="64" rx="14" fill="none" stroke="#4A3A56" stroke-width="2" stroke-dasharray="6 6"/>
+  <rect x="186" y="218" width="110" height="64" rx="14" fill="#C93A7C"/>
   <g font-size="17" font-weight="600" fill="#FFF1E6">
-    <text x="101" y="104">Your app</text>
-    <text x="520" y="93">ISP filter</text>
-    <text x="101" y="256">Your app</text>
-    <text x="301" y="256">ViaDNS</text>
-    <text x="520" y="245">ISP filter</text>
-    <text x="779" y="256">Discord</text>
-    <text x="779" y="104" fill="#7A6787">Discord</text>
+    <text x="91" y="104">Your app</text>
+    <text x="584" y="93">ISP filter</text>
+    <text x="91" y="256">Your app</text>
+    <text x="241" y="256">ViaDNS</text>
+    <text x="584" y="245">ISP filter</text>
+    <text x="789" y="256">Discord</text>
+    <text x="789" y="104" fill="#7A6787">Discord</text>
   </g>
   <g font-size="13" fill="#CDBBD6">
-    <text x="520" y="115">reads the name, blocks it</text>
-    <text x="520" y="267">sees only fragments</text>
+    <text x="584" y="115">reads the name, blocks it</text>
+    <text x="584" y="267">sees only fragments</text>
   </g>
   <g font-size="14" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">
-    <rect x="244" y="83" width="114" height="30" rx="8" fill="#5A4668"/>
-    <text x="301" y="103" fill="#FFF1E6">discord.com</text>
-    <rect x="332" y="180" width="58" height="26" rx="7" fill="#FF6B6B"/>
-    <text x="361" y="198" fill="#1D1024">disco</text>
-    <rect x="400" y="180" width="70" height="26" rx="7" fill="#FF6B6B"/>
-    <text x="435" y="198" fill="#1D1024">rd.com</text>
+    <rect x="266" y="83" width="114" height="30" rx="8" fill="#5A4668"/>
+    <text x="323" y="103" fill="#FFF1E6">discord.com</text>
+    <rect x="318" y="235" width="54" height="30" rx="8" fill="#FF6B6B"/>
+    <text x="345" y="255" fill="#1D1024">disc</text>
+    <rect x="396" y="235" width="82" height="30" rx="8" fill="#FF6B6B"/>
+    <text x="437" y="255" fill="#1D1024">ord.com</text>
   </g>
-  <circle cx="654" cy="98" r="17" fill="#FF6B6B"/>
-  <path d="M647 91L661 105M661 91L647 105" stroke="#1D1024" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="701" cy="98" r="17" fill="#FF6B6B"/>
+  <path d="M694 91L708 105M708 91L694 105" stroke="#1D1024" stroke-width="4" stroke-linecap="round"/>
 </svg>
