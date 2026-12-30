@@ -23,4 +23,8 @@
 *.swo
 *~
 
-.agents/local/
+/.agents/
+/AGENTS.md
+/CLAUDE.md
+/works.md
+/release.sh
