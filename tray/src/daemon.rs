@@ -112,8 +112,40 @@ impl DaemonController {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     pub fn is_service_installed(&self) -> bool {
+        autostart_entry_path().is_some_and(|path| path.exists())
+            || self.is_daemon_service_installed()
+    }
+
+    // Autostarts the tray, which then starts viadns, so the icon is there after login.
+    #[cfg(target_os = "linux")]
+    pub fn set_service_installed(&self, enable: bool) -> Result<(), String> {
+        // Older versions autostarted viadns alone through systemd.
+        if self.is_daemon_service_installed() {
+            let _ = hidden_command(&self.binary)
+                .args(["service", "uninstall"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+
+        let path = autostart_entry_path().ok_or("HOME is not set")?;
+        if enable {
+            let exe = env::current_exe().map_err(|e| e.to_string())?;
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            fs::write(&path, autostart_entry(&exe, self.global_bypass)).map_err(|e| e.to_string())
+        } else if path.exists() {
+            fs::remove_file(&path).map_err(|e| e.to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn is_daemon_service_installed(&self) -> bool {
         let Ok(output) = hidden_command(&self.binary)
             .args(["service", "status"])
             .output()
@@ -124,7 +156,12 @@ impl DaemonController {
         text.contains("installed=true")
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    pub fn is_service_installed(&self) -> bool {
+        self.is_daemon_service_installed()
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn set_service_installed(&self, enable: bool) -> Result<(), String> {
         let mut cmd = hidden_command(&self.binary);
         if enable {
@@ -278,6 +315,28 @@ impl Drop for DaemonController {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn autostart_entry_path() -> Option<PathBuf> {
+    let config = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(config.join("autostart").join("viadns-tray.desktop"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn autostart_entry(exe: &Path, global_bypass: bool) -> String {
+    let selective = if global_bypass { "" } else { " --selective" };
+    format!(
+        "[Desktop Entry]\n\
+Type=Application\n\
+Name=ViaDNS\n\
+Icon=viadns\n\
+Exec=\"{}\" --autostart{selective}\n\
+Terminal=false\n",
+        exe.display()
+    )
+}
+
 fn parse_update_check(stdout: &str) -> Option<String> {
     if !stdout.contains("update_available=true") {
         return None;
@@ -360,5 +419,19 @@ fn open_file_in_os(path: &Path) {
     #[cfg(target_os = "linux")]
     {
         let _ = Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_autostart_entry_for_tray() {
+        let exe = Path::new("/home/a b/.local/bin/viadns-tray");
+        let entry = autostart_entry(exe, true);
+        assert!(entry.starts_with("[Desktop Entry]\nType=Application\n"));
+        assert!(entry.contains("Exec=\"/home/a b/.local/bin/viadns-tray\" --autostart\n"));
+        assert!(autostart_entry(exe, false).contains("--autostart --selective\n"));
     }
 }

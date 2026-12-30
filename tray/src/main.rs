@@ -101,20 +101,23 @@ fn main() {
             was_running = controller.is_running();
             sync_ui(was_running, &tray, &icons, &status_item, &toggle_item);
             if let Err(err) = result {
-                let _ = tray.set_tooltip(Some(format!("viadns — {err}")));
+                show_error(&err, &tray, &status_item);
             }
         }
 
         while let Ok(menu_event) = menu_rx.try_recv() {
             if menu_event.id == toggle_id {
-                if controller.is_running() {
+                let result = if controller.is_running() {
                     controller.stop();
-                } else if let Err(err) = controller.start() {
-                    let _ = tray.set_tooltip(Some(format!("viadns — {err}")));
+                    Ok(())
+                } else {
+                    controller.start()
+                };
+                was_running = controller.is_running();
+                sync_ui(was_running, &tray, &icons, &status_item, &toggle_item);
+                if let Err(err) = result {
+                    show_error(&err, &tray, &status_item);
                 }
-                let running = controller.is_running();
-                was_running = running;
-                sync_ui(running, &tray, &icons, &status_item, &toggle_item);
             } else if menu_event.id == bypass_id {
                 controller.global_bypass = bypass_all_item.is_checked();
                 if controller.is_running() {
@@ -142,7 +145,7 @@ fn main() {
                         Err(err) => {
                             was_running = controller.is_running();
                             sync_ui(was_running, &tray, &icons, &status_item, &toggle_item);
-                            let _ = tray.set_tooltip(Some(format!("viadns — {err}")));
+                            show_error(&err, &tray, &status_item);
                             if let Some(ver) = &update_available {
                                 update_item.set_text(format!("Update Available (v{ver})"));
                             } else {
@@ -187,11 +190,25 @@ fn main() {
             if running != was_running {
                 was_running = running;
                 sync_ui(running, &tray, &icons, &status_item, &toggle_item);
+                if !running {
+                    show_error(
+                        "Stopped unexpectedly, another ViaDNS may be running",
+                        &tray,
+                        &status_item,
+                    );
+                }
             }
         }
 
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(120));
     });
+}
+
+/// Linux trays have no tooltip, so errors also go into the menu.
+fn show_error(err: &str, tray: &TrayIcon, status_item: &MenuItem) {
+    let text = format!("viadns — {err}");
+    let _ = tray.set_tooltip(Some(&text));
+    status_item.set_text(text);
 }
 
 fn sync_ui(
