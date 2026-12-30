@@ -196,6 +196,16 @@ async fn main() -> Result<()> {
         None
     };
 
+    let shutdown = async {
+        wait_for_shutdown().await;
+        info!("shutdown signal received");
+        // Restore while still listening, otherwise apps reconnect to a closed proxy port.
+        if let Some(guard) = proxy_guard.as_mut() {
+            guard.restore();
+        }
+        Ok(())
+    };
+
     let result = if let Some(proxy_cfg) = cfg.proxy {
         let matcher = Arc::new(DomainMatcher::new(
             proxy_cfg.bypass_all,
@@ -212,18 +222,12 @@ async fn main() -> Result<()> {
         tokio::select! {
             res = dns_server.run() => res,
             res = proxy_server.run() => res,
-            _ = wait_for_shutdown() => {
-                info!("shutdown signal received");
-                Ok(())
-            }
+            res = shutdown => res,
         }
     } else {
         tokio::select! {
             res = dns_server.run() => res,
-            _ = wait_for_shutdown() => {
-                info!("shutdown signal received");
-                Ok(())
-            }
+            res = shutdown => res,
         }
     };
 

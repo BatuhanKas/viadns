@@ -85,9 +85,6 @@ impl DnsServer {
         };
 
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                info!("shutdown signal received");
-            }
             _ = udp_task => {}
             _ = tcp_task => {}
         }

@@ -89,10 +89,11 @@ impl DaemonController {
 
         #[cfg(windows)]
         {
-            // TerminateProcess bypasses Ctrl+C handlers, so explicitly clear the proxy afterwards.
+            // TerminateProcess bypasses Ctrl+C handlers, so clear the proxy explicitly. Do it first,
+            // otherwise apps losing their tunnels reconnect to a closed proxy port.
+            let _ = self.restore_proxy();
             let _ = child.kill();
             let _ = child.wait();
-            let _ = self.restore_proxy();
         }
     }
 
