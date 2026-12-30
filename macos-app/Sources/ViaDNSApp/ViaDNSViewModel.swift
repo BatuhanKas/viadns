@@ -31,8 +31,11 @@ final class ViaDNSViewModel: ObservableObject {
     @AppStorage("extraDomains") var extraDomains = ""
     @AppStorage("binaryPath") var binaryPath = ""
 
+    /// Stays alive after Stop, relaying apps that still use the proxy address, until Quit.
     private var daemonProcess: Process?
+    private var controlPipe: Pipe?
     private var outputPipe: Pipe?
+    private var afterDaemonExit: (() -> Void)?
     private let maxLogLines = 100
 
     init() {
@@ -91,12 +94,20 @@ final class ViaDNSViewModel: ObservableObject {
             lastError = "viadns binary not found. Set its path in Settings."
             return
         }
+        if daemonProcess != nil {
+            shutDownDaemon { [weak self] in self?.startDaemon() }
+            return
+        }
 
         lastError = nil
         let process = Process()
         let pipe = Pipe()
+        let control = Pipe()
+        // Without this, writing after the daemon died would kill the app with SIGPIPE.
+        _ = fcntl(control.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         process.executableURL = binary
-        process.arguments = buildDaemonArgs()
+        process.arguments = buildDaemonArgs() + ["--control-stdin"]
+        process.standardInput = control
         process.standardOutput = pipe
         process.standardError = pipe
 
@@ -117,12 +128,16 @@ final class ViaDNSViewModel: ObservableObject {
                 guard let self else { return }
                 self.outputPipe?.fileHandleForReading.readabilityHandler = nil
                 self.outputPipe = nil
+                self.controlPipe = nil
                 self.daemonProcess = nil
                 self.isRunning = false
                 if code != 0 && code != 15 && code != 2 {
                     self.lastError = "viadns exited with code \(code)."
                 }
-                self.appendLogs(["[app] viadns stopped (code \(code))"])
+                self.appendLogs(["[app] viadns exited (code \(code))"])
+                let next = self.afterDaemonExit
+                self.afterDaemonExit = nil
+                next?()
             }
         }
 
@@ -130,6 +145,7 @@ final class ViaDNSViewModel: ObservableObject {
             try process.run()
             daemonProcess = process
             outputPipe = pipe
+            controlPipe = control
             isRunning = true
             appendLogs(["[app] started: \(binary.lastPathComponent) \(buildDaemonArgs().joined(separator: " "))"])
         } catch {
@@ -139,12 +155,24 @@ final class ViaDNSViewModel: ObservableObject {
     }
 
     func stopDaemon() {
-        guard let process = daemonProcess, process.isRunning else {
-            isRunning = false
+        isRunning = false
+        do {
+            try controlPipe?.fileHandleForWriting.write(contentsOf: Data("stop\n".utf8))
+        } catch {
+            shutDownDaemon()
+        }
+    }
+
+    /// Closing the control pipe makes viadns restore the system proxy and exit.
+    private func shutDownDaemon(then next: (() -> Void)? = nil) {
+        isRunning = false
+        guard daemonProcess != nil else {
+            next?()
             return
         }
-        // SIGINT triggers viadns ProxyGuard restore before exiting.
-        kill(process.processIdentifier, SIGINT)
+        afterDaemonExit = next
+        try? controlPipe?.fileHandleForWriting.close()
+        controlPipe = nil
     }
 
     func restoreSystemProxy() {
@@ -229,11 +257,13 @@ final class ViaDNSViewModel: ObservableObject {
             lastError = "viadns binary not found."
             return
         }
-        stopDaemon()
         isBusy = true
         lastError = nil
         appendLogs(["[app] Downloading and verifying update…"])
+        shutDownDaemon { [weak self] in self?.runUpdate(binary: binary) }
+    }
 
+    private func runUpdate(binary: URL) {
         Task.detached {
             let (code, output) = Self.executeSyncWithStatus(binary: binary, args: ["update", "--relaunch"])
             await MainActor.run { [weak self] in
@@ -272,8 +302,20 @@ final class ViaDNSViewModel: ObservableObject {
     }
 
     func quitApp() {
-        stopDaemon()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+        guard daemonProcess != nil else {
+            NSApp.terminate(nil)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Quit ViaDNS?"
+        alert.informativeText = "Apps opened while ViaDNS was on may need to be reopened to get back online."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        shutDownDaemon { NSApp.terminate(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
             NSApp.terminate(nil)
         }
     }
