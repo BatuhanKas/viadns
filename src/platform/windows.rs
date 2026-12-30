@@ -28,10 +28,13 @@ pub fn get_https_proxy(_target: &str) -> Result<ProxyState> {
 
 pub fn set_https_proxy(_target: &str, host: &str, port: u16) -> Result<()> {
     let key = open_settings_key()?;
-    let existing = key
-        .get_value::<String, _>("ProxyServer")
-        .unwrap_or_default();
-    // Write only https= so plain HTTP requests are never sent to our CONNECT-only proxy.
+    // A disabled value is a leftover that must not be merged and switched back on.
+    let existing = if key.get_value::<u32, _>("ProxyEnable").unwrap_or(0) != 0 {
+        key.get_value::<String, _>("ProxyServer")
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let updated = upsert_https_entry(&existing, host, port);
     key.set_value("ProxyServer", &updated)?;
     if key.get_value::<String, _>("ProxyOverride").is_err() {

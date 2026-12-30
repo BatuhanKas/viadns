@@ -205,10 +205,10 @@ impl DomainMatcher {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn build_client_hello(sni: &str) -> Vec<u8> {
+    pub(crate) fn build_client_hello(sni: &str) -> Vec<u8> {
         let name = sni.as_bytes();
         let sni_entry_len = 1 + 2 + name.len();
         let sni_ext_data_len = 2 + sni_entry_len;

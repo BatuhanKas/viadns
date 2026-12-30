@@ -140,10 +140,12 @@ pub(crate) mod win_proxy {
     }
 
     pub fn upsert_https_entry(existing: &str, host: &str, port: u16) -> String {
-        let new_entry = format!("https={host}:{port}");
+        let bare = format!("{host}:{port}");
+        let new_entry = format!("https={bare}");
         let trimmed = existing.trim();
-        if trimmed.is_empty() {
-            return new_entry;
+        // Apps such as the Epic Games Launcher only understand a bare host:port value.
+        if trimmed.is_empty() || trimmed == bare || trimmed == new_entry {
+            return bare;
         }
 
         let mut parts: Vec<String> = if trimmed.contains('=') {
@@ -250,8 +252,14 @@ mod tests {
         assert_eq!(win_proxy::parse_https_proxy(true, "127.0.0.1:8080"), state);
         assert!(!win_proxy::parse_https_proxy(false, "https=127.0.0.1:8080").enabled);
 
+        for replaceable in ["", "127.0.0.1:8080", "https=127.0.0.1:8080"] {
+            assert_eq!(
+                win_proxy::upsert_https_entry(replaceable, "127.0.0.1", 8080),
+                "127.0.0.1:8080"
+            );
+        }
         assert_eq!(
-            win_proxy::upsert_https_entry("", "127.0.0.1", 8080),
+            win_proxy::upsert_https_entry("https=10.0.0.1:3128", "127.0.0.1", 8080),
             "https=127.0.0.1:8080"
         );
         assert_eq!(
@@ -263,6 +271,7 @@ mod tests {
             "http=10.0.0.1:3128;ftp=10.0.0.1:3128;https=127.0.0.1:8080"
         );
 
+        assert_eq!(win_proxy::remove_https_entry("127.0.0.1:8080"), None);
         assert_eq!(win_proxy::remove_https_entry("https=127.0.0.1:8080"), None);
         assert_eq!(
             win_proxy::remove_https_entry("http=10.0.0.1:3128;https=127.0.0.1:8080"),

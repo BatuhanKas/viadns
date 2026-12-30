@@ -21,7 +21,7 @@ try {
 
     # Force-stopping ViaDNS skips its proxy cleanup, which would leave Windows on a closed port.
     $InternetSettings = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
-    if ($InternetSettings.ProxyServer -match "(^|;)\s*https=127\.0\.0\.1:8080\s*(;|$)") {
+    if ($InternetSettings.ProxyServer -match "(^|;)\s*(https=)?127\.0\.0\.1:8080\s*(;|$)") {
         & (Join-Path $InstallDir "viadns.exe") proxy-off | Out-Null
     }
 

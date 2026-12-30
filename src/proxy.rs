@@ -1,6 +1,7 @@
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
@@ -12,12 +13,40 @@ use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
 use crate::cache::DnsCache;
-use crate::dpi::{write_fragmented, DomainMatcher};
+use crate::dpi::{split_tls_record, write_fragmented, DomainMatcher};
 use crate::upstream::DohPool;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
-const CLIENT_HELLO_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const FIRST_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(3);
+const RETRY_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_REMEMBERED_HOSTS: usize = 4096;
+const TLS_RECORD_HANDSHAKE: u8 = 0x16;
+
+/// Hosts whose servers reject a ClientHello split across TLS records.
+#[derive(Default)]
+struct SplitIntolerantHosts(RwLock<HashSet<String>>);
+
+impl SplitIntolerantHosts {
+    fn contains(&self, host: &str) -> bool {
+        self.0.read().is_ok_and(|hosts| hosts.contains(host))
+    }
+
+    fn set(&self, host: &str, intolerant: bool) {
+        let Ok(mut hosts) = self.0.write() else {
+            return;
+        };
+        if !intolerant {
+            hosts.remove(host);
+            return;
+        }
+        if hosts.len() >= MAX_REMEMBERED_HOSTS {
+            hosts.clear();
+        }
+        hosts.insert(host.to_string());
+    }
+}
 
 pub struct ProxyServer {
     listen_addr: SocketAddr,
@@ -47,6 +76,7 @@ impl ProxyServer {
     pub async fn run(self) -> Result<()> {
         let listener = TcpListener::bind(self.listen_addr).await?;
         info!(addr = %self.listen_addr, chunk_size = self.chunk_size, "viadns DPI proxy listening");
+        let intolerant_hosts = Arc::new(SplitIntolerantHosts::default());
 
         loop {
             match listener.accept().await {
@@ -54,10 +84,18 @@ impl ProxyServer {
                     let pool = Arc::clone(&self.pool);
                     let cache = Arc::clone(&self.cache);
                     let matcher = Arc::clone(&self.matcher);
+                    let intolerant_hosts = Arc::clone(&intolerant_hosts);
                     let chunk_size = self.chunk_size;
                     tokio::spawn(async move {
-                        if let Err(err) =
-                            handle_client(stream, pool, cache, matcher, chunk_size).await
+                        if let Err(err) = handle_client(
+                            stream,
+                            pool,
+                            cache,
+                            matcher,
+                            intolerant_hosts,
+                            chunk_size,
+                        )
+                        .await
                         {
                             debug!(%peer, error = %err, "proxy connection ended");
                         }
@@ -76,11 +114,16 @@ async fn handle_client(
     pool: Arc<DohPool>,
     cache: Arc<DnsCache>,
     matcher: Arc<DomainMatcher>,
+    intolerant_hosts: Arc<SplitIntolerantHosts>,
     chunk_size: usize,
 ) -> Result<()> {
     let _ = client.set_nodelay(true);
 
     let header = read_http_header(&mut client).await?;
+    if let Some((host, port, request)) = rewrite_http_request(&header) {
+        return relay_http_request(client, &host, port, &request).await;
+    }
+
     let header_str = std::str::from_utf8(&header)?;
     let request_line = header_str
         .lines()
@@ -140,13 +183,22 @@ async fn handle_client(
 
     if matcher.should_bypass(&host) {
         let mut first = vec![0u8; 4096];
-        match timeout(CLIENT_HELLO_READ_TIMEOUT, client.read(&mut first)).await {
-            Ok(Ok(0)) | Err(_) => return Ok(()),
-            Ok(Ok(n)) => {
-                debug!(%host, bytes = n, chunk_size, "fragmenting initial TLS packet");
-                write_fragmented(&mut upstream, &first[..n], chunk_size).await?;
+        let mut peeked = [0u8; 1];
+        let client_first = tokio::select! {
+            read = client.read(&mut first) => Some(read?),
+            // Server-first protocols such as SMTP have no ClientHello to wait for.
+            _ = upstream.peek(&mut peeked) => None,
+        };
+        match client_first {
+            Some(0) => return Ok(()),
+            Some(n) => {
+                let response;
+                (upstream, response) =
+                    send_client_hello(upstream, &host, &first[..n], chunk_size, &intolerant_hosts)
+                        .await?;
+                client.write_all(&response).await?;
             }
-            Ok(Err(err)) => return Err(err.into()),
+            None => {}
         }
     }
 
@@ -154,12 +206,137 @@ async fn handle_client(
     Ok(())
 }
 
+/// Plain HTTP uses the system resolver, as it would without a proxy, so LAN hostnames and
+/// captive portals keep working.
+async fn relay_http_request(
+    mut client: TcpStream,
+    host: &str,
+    port: u16,
+    request: &[u8],
+) -> Result<()> {
+    let connected = timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
+        .await
+        .map_err(|_| anyhow!("connect timeout to {host}:{port}"))
+        .and_then(|res| res.map_err(Into::into));
+    let mut upstream = match connected {
+        Ok(stream) => stream,
+        Err(err) => {
+            let _ = client
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+                .await;
+            return Err(err);
+        }
+    };
+    let _ = upstream.set_nodelay(true);
+    upstream.write_all(request).await?;
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    Ok(())
+}
+
+/// Turns a proxy request (`GET http://host/path`) into the form origin servers expect.
+/// Forces `Connection: close` because the client may send its next request for another host.
+fn rewrite_http_request(request: &[u8]) -> Option<(String, u16, Vec<u8>)> {
+    let head_end = request.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let (head, body) = (&request[..head_end], &request[head_end + 4..]);
+    let line_end = head
+        .windows(2)
+        .position(|w| w == b"\r\n")
+        .unwrap_or(head.len());
+
+    let mut parts = std::str::from_utf8(&head[..line_end]).ok()?.split(' ');
+    let (method, uri, version) = (parts.next()?, parts.next()?, parts.next()?);
+    let (scheme, rest) = uri.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let (host, port) =
+        parse_host_port(authority).or_else(|| parse_host_port(&format!("{authority}:80")))?;
+
+    let slash = if path.starts_with('/') { "" } else { "/" };
+    let mut out = format!("{method} {slash}{path} {version}\r\n").into_bytes();
+    for line in head[line_end..].split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let name = line.split(|&b| b == b':').next().unwrap_or_default();
+        let hop_by_hop = [&b"connection"[..], b"proxy-connection", b"keep-alive"]
+            .iter()
+            .any(|header| name.eq_ignore_ascii_case(header));
+        if !line.is_empty() && !hop_by_hop {
+            out.extend_from_slice(line);
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out.extend_from_slice(body);
+    Some((host, port, out))
+}
+
+/// Sends the ClientHello split across TLS records, or intact for hosts known to reject that.
+/// If the server does not answer with a handshake, reconnects and tries the other form.
+/// Returns the usable connection and any server bytes already read from it.
+async fn send_client_hello(
+    mut upstream: TcpStream,
+    host: &str,
+    hello: &[u8],
+    chunk_size: usize,
+    intolerant_hosts: &SplitIntolerantHosts,
+) -> Result<(TcpStream, Vec<u8>)> {
+    let Some(split_hello) = split_tls_record(hello) else {
+        write_fragmented(&mut upstream, hello, chunk_size).await?;
+        return Ok((upstream, Vec::new()));
+    };
+
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let split_first = !intolerant_hosts.contains(&host);
+    let (first, second) = if split_first {
+        (split_hello.as_slice(), hello)
+    } else {
+        (hello, split_hello.as_slice())
+    };
+
+    let remote_addr = upstream.peer_addr()?;
+    let attempt = exchange_hello(&mut upstream, first, FIRST_SERVER_HELLO_TIMEOUT).await;
+    if let Ok(response) = attempt {
+        if response[0] == TLS_RECORD_HANDSHAKE {
+            return Ok((upstream, response));
+        }
+    }
+    drop(upstream);
+
+    debug!(%host, split_first, "ClientHello rejected, retrying in the other form");
+    let mut upstream = timeout(CONNECT_TIMEOUT, TcpStream::connect(remote_addr)).await??;
+    let _ = upstream.set_nodelay(true);
+    let response = exchange_hello(&mut upstream, second, RETRY_SERVER_HELLO_TIMEOUT).await?;
+    if response[0] == TLS_RECORD_HANDSHAKE {
+        intolerant_hosts.set(&host, split_first);
+    }
+    Ok((upstream, response))
+}
+
+/// Returns the first bytes the server sends back, which are never empty.
+async fn exchange_hello(
+    upstream: &mut TcpStream,
+    hello: &[u8],
+    limit: Duration,
+) -> Result<Vec<u8>> {
+    upstream.write_all(hello).await?;
+    let mut response = vec![0u8; 4096];
+    let n = timeout(limit, upstream.read(&mut response))
+        .await
+        .map_err(|_| anyhow!("no response to ClientHello"))??;
+    if n == 0 {
+        return Err(anyhow!("connection closed after ClientHello"));
+    }
+    response.truncate(n);
+    Ok(response)
+}
+
 async fn read_http_header(stream: &mut TcpStream) -> Result<Vec<u8>> {
     let mut buf = Vec::with_capacity(512);
     let mut tmp = [0u8; 1024];
 
     loop {
-        let n = timeout(CLIENT_HELLO_READ_TIMEOUT, stream.read(&mut tmp))
+        let n = timeout(HEADER_READ_TIMEOUT, stream.read(&mut tmp))
             .await
             .map_err(|_| anyhow!("HTTP header read timeout"))??;
         if n == 0 {
@@ -241,6 +418,8 @@ async fn query_record(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
@@ -255,5 +434,178 @@ mod tests {
         );
         assert_eq!(parse_host_port("badtarget"), None);
         assert_eq!(parse_host_port(":443"), None);
+    }
+
+    #[derive(Clone, Copy)]
+    enum Peer {
+        AcceptsAnything,
+        RejectsSplitHello,
+        RejectsIntactHello,
+        StallsOnSplitHello,
+    }
+
+    /// Fake TLS server that answers a ClientHello the way real servers and DPI boxes do.
+    async fn spawn_tls_peer(peer: Peer) -> (SocketAddr, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&connections);
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut record = [0u8; 5];
+                    stream.read_exact(&mut record).await.unwrap();
+                    let len = u16::from_be_bytes([record[3], record[4]]) as usize;
+                    let mut payload = vec![0u8; len];
+                    stream.read_exact(&mut payload).await.unwrap();
+                    let handshake_len = u16::from_be_bytes([payload[2], payload[3]]) as usize;
+                    let split = handshake_len + 4 > len;
+
+                    match (peer, split) {
+                        (Peer::RejectsSplitHello, true) | (Peer::RejectsIntactHello, false) => {
+                            stream.write_all(&[0x15, 3, 3, 0, 2, 2, 47]).await.unwrap();
+                        }
+                        (Peer::StallsOnSplitHello, true) => std::future::pending().await,
+                        _ => {
+                            stream.write_all(SERVER_HELLO).await.unwrap();
+                            let mut rest = Vec::new();
+                            let _ = stream.read_to_end(&mut rest).await;
+                        }
+                    }
+                });
+            }
+        });
+        (addr, connections)
+    }
+
+    const SERVER_HELLO: &[u8] = &[0x16, 3, 3, 0, 1, 2];
+
+    async fn first_response(peer: SocketAddr, host: &str, hosts: &SplitIntolerantHosts) -> Vec<u8> {
+        let upstream = TcpStream::connect(peer).await.unwrap();
+        let hello = crate::dpi::tests::build_client_hello(host);
+        let (_, response) = send_client_hello(upstream, host, &hello, 3, hosts)
+            .await
+            .unwrap();
+        response
+    }
+
+    #[test]
+    fn rewrites_absolute_http_request_for_origin() {
+        let request = b"POST http://example.com/a?b=1 HTTP/1.1\r\nHost: example.com\r\n\
+            Proxy-Connection: keep-alive\r\nconnection: keep-alive\r\nX-Raw: \xff\r\n\r\nbody\xfe";
+        let (host, port, rewritten) = rewrite_http_request(request).unwrap();
+        assert_eq!((host.as_str(), port), ("example.com", 80));
+        assert_eq!(
+            rewritten,
+            b"POST /a?b=1 HTTP/1.1\r\nHost: example.com\r\nX-Raw: \xff\r\n\
+            Connection: close\r\n\r\nbody\xfe"
+        );
+    }
+
+    #[test]
+    fn parses_http_authority_variants() {
+        let target = |uri: &str| {
+            let request = format!("GET {uri} HTTP/1.1\r\n\r\n");
+            rewrite_http_request(request.as_bytes()).map(|(host, port, bytes)| {
+                let line = String::from_utf8(bytes).unwrap();
+                let path = line.split(' ').nth(1).unwrap().to_string();
+                (host, port, path)
+            })
+        };
+        let expect = |host: &str, port, path: &str| Some((host.into(), port, path.into()));
+        assert_eq!(target("http://a.com"), expect("a.com", 80, "/"));
+        assert_eq!(target("HTTP://a.com:81/x"), expect("a.com", 81, "/x"));
+        assert_eq!(target("http://a.com?q=/1"), expect("a.com", 80, "/?q=/1"));
+        assert_eq!(target("http://[::1]/x"), expect("::1", 80, "/x"));
+        assert_eq!(target("http://[::1]:81/x"), expect("::1", 81, "/x"));
+        assert_eq!(target("/x"), None);
+        assert_eq!(target("https://a.com/"), None);
+        assert_eq!(target("http:///x"), None);
+    }
+
+    #[tokio::test]
+    async fn relays_server_first_protocols_without_waiting_for_client() {
+        let remote = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let remote_addr = remote.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = remote.accept().await.unwrap();
+            stream.write_all(b"220 ready").await.unwrap();
+        });
+
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(proxy.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (accepted, _) = proxy.accept().await.unwrap();
+        let pool = DohPool::new(vec!["https://127.0.0.1/".into()], CONNECT_TIMEOUT).unwrap();
+        let cache = DnsCache::new(1, Duration::ZERO, Duration::ZERO);
+        tokio::spawn(handle_client(
+            accepted,
+            Arc::new(pool),
+            Arc::new(cache),
+            Arc::new(DomainMatcher::new(true, Vec::new())),
+            Arc::default(),
+            3,
+        ));
+
+        let request = format!("CONNECT {remote_addr} HTTP/1.1\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        timeout(Duration::from_secs(2), client.read_to_string(&mut reply))
+            .await
+            .expect("banner should be relayed immediately")
+            .unwrap();
+        assert!(reply.ends_with("\r\n\r\n220 ready"));
+    }
+
+    #[tokio::test]
+    async fn keeps_split_hello_when_server_accepts_it() {
+        let hosts = SplitIntolerantHosts::default();
+        let (addr, connections) = spawn_tls_peer(Peer::RejectsIntactHello).await;
+        assert_eq!(
+            first_response(addr, "discord.com", &hosts).await,
+            SERVER_HELLO
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+        let (addr, connections) = spawn_tls_peer(Peer::AcceptsAnything).await;
+        assert_eq!(
+            first_response(addr, "example.com", &hosts).await,
+            SERVER_HELLO
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn retries_intact_hello_and_remembers_intolerant_host() {
+        for peer in [Peer::RejectsSplitHello, Peer::StallsOnSplitHello] {
+            let hosts = SplitIntolerantHosts::default();
+            let (addr, connections) = spawn_tls_peer(peer).await;
+            assert_eq!(
+                first_response(addr, "posta.edu.tr", &hosts).await,
+                SERVER_HELLO
+            );
+            assert_eq!(connections.load(Ordering::SeqCst), 2);
+
+            assert_eq!(
+                first_response(addr, "posta.edu.tr", &hosts).await,
+                SERVER_HELLO
+            );
+            assert_eq!(connections.load(Ordering::SeqCst), 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn returns_to_split_hello_when_remembered_host_gets_blocked() {
+        let hosts = SplitIntolerantHosts::default();
+        hosts.set("discord.com", true);
+        let (addr, _) = spawn_tls_peer(Peer::RejectsIntactHello).await;
+        assert_eq!(
+            first_response(addr, "discord.com", &hosts).await,
+            SERVER_HELLO
+        );
+        assert!(!hosts.contains("discord.com"));
     }
 }
