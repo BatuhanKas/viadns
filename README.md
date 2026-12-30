@@ -1,22 +1,31 @@
-<img src="assets/icon.svg" alt="ViaDNS logo" width="112">
+<div align="center">
 
-# viadns
+<img src="assets/icon.svg" alt="ViaDNS logo" width="128">
 
-**Bypass ISP blocks (Discord, Roblox, etc.) on macOS, Windows, and Linux. Written in Rust.**
+# ViaDNS
 
-Encrypted DNS + TLS SNI fragmentation in one tiny Rust binary, with a native menu bar app on macOS and a lightweight (~1.9 MB) system tray app on Windows & Linux.
+**Open Discord, Roblox, and other sites your ISP blocks. No VPN needed.**
+
+[![Release](https://img.shields.io/github/v/release/BatuhanKas/viadns?label=release&labelColor=1D1024&color=FF6B6B)](https://github.com/BatuhanKas/viadns/releases/latest)
+![Platforms](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-C93A7C)
+![Rust](https://img.shields.io/badge/built%20with-Rust-C93A7C?labelColor=1D1024)
+[![License](https://img.shields.io/github/license/BatuhanKas/viadns?labelColor=1D1024&color=FF6B6B)](LICENSE)
+
+[Install](#install) · [How it works](#how-it-works) · [Commands](#commands) · [FAQ](#faq)
+
+</div>
 
 ---
 
-## Why?
+## Why ViaDNS?
 
-- **No VPN slowdown** — traffic goes straight to the site.
-- **Tiny & fast** — ~4.7 MB Rust binary, microsecond DNS cache.
-- **Auto-cleanup** — turns system HTTPS proxy ON when running, OFF when you quit.
+- **No VPN slowdown:** your traffic goes straight to the site, not through a remote server.
+- **Tiny:** one Rust binary of about 5 MB that uses only a few MB of memory.
+- **One click:** start and stop it from the menu bar or system tray.
+- **Cleans up after itself:** your previous proxy settings come back when you stop it.
+- **Encrypted DNS:** lookups go over HTTPS, so your ISP cannot read or fake them.
 
----
-
-## Install (1 Command)
+## Install
 
 ### macOS (Apple Silicon)
 
@@ -24,15 +33,17 @@ Encrypted DNS + TLS SNI fragmentation in one tiny Rust binary, with a native men
 curl -fsSL https://raw.githubusercontent.com/BatuhanKas/viadns/main/scripts/install.sh | bash
 ```
 
-Installs `ViaDNS.app` to `/Applications`, clears Gatekeeper quarantine, and opens it in your **top menu bar**.
+Click the **shield icon** in the menu bar and press **Play**.
 
-### Windows (PowerShell)
+### Windows
+
+Run this in PowerShell. No admin rights needed.
 
 ```powershell
 irm https://raw.githubusercontent.com/BatuhanKas/viadns/main/scripts/install.ps1 | iex
 ```
 
-Installs `viadns-tray.exe` + `viadns.exe` (no admin required), creates Desktop and Start Menu shortcuts, and launches the **bottom-right system tray** icon.
+Click the **ViaDNS icon** in the system tray at the bottom right and choose **Start**.
 
 ### Linux (x86_64)
 
@@ -40,78 +51,104 @@ Installs `viadns-tray.exe` + `viadns.exe` (no admin required), creates Desktop a
 curl -fsSL https://raw.githubusercontent.com/BatuhanKas/viadns/main/scripts/install-linux.sh | bash
 ```
 
-Installs `viadns` + `viadns-tray` to `~/.local/bin`, adds a launcher entry, and starts the **top bar tray** icon. Needs Ubuntu 20.04, Debian 11, or newer and `libayatana-appindicator3`; GNOME outside Ubuntu also needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
+Click the **ViaDNS icon** in the top bar or system tray and choose **Start**.
 
-### Manual Download (GitHub Releases)
+Needs Ubuntu 20.04, Debian 11, or newer and `libayatana-appindicator3`. GNOME outside Ubuntu also needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
 
-Grab the archive for your OS from [Releases](https://github.com/BatuhanKas/viadns/releases/latest):
+<details>
+<summary><b>Manual download</b></summary>
 
-- **macOS (Apple Silicon):** `ViaDNS-macos-arm64.zip` → move `ViaDNS.app` to `/Applications`, then run once if macOS warns:
-  ```bash
-  xattr -dr com.apple.quarantine /Applications/ViaDNS.app
-  open /Applications/ViaDNS.app
-  ```
-- **Windows (x86_64):** `viadns-windows-x86_64.zip` → unzip both files into a folder and double-click `viadns-tray.exe` (icon appears in the bottom-right system tray, no console window).
-- **Linux (x86_64):** `viadns-linux-x86_64.tar.gz` → extract and run `./viadns-tray` (top bar tray icon on GNOME/KDE) or `./viadns --system-proxy`.
+<br>
 
----
+Get the archive for your system from [Releases](https://github.com/BatuhanKas/viadns/releases/latest):
 
-## Build from Source (optional)
+| System | File | Then |
+|---|---|---|
+| macOS (Apple Silicon) | `ViaDNS-macos-arm64.zip` | Move `ViaDNS.app` to `/Applications` |
+| Windows (x86_64) | `viadns-windows-x86_64.zip` | Unzip both files into one folder and open `viadns-tray.exe` |
+| Linux (x86_64) | `viadns-linux-x86_64.tar.gz` | Extract and run `./viadns-tray` |
+
+If macOS refuses to open the app, run this once:
 
 ```bash
-# 1. Build
-cargo build --release
-
-# 2. Run (auto-configures macOS Wi-Fi proxy)
-./target/release/viadns --system-proxy
-
-# 3. Done. Press Ctrl+C to stop & restore Wi-Fi.
+xattr -dr com.apple.quarantine /Applications/ViaDNS.app
 ```
 
-> Uses **DoH** (`1.1.1.1`, `1.0.0.1`, `9.9.9.9`, `8.8.8.8`) + **TLS record-layer splitting** for all HTTPS sites by default.
+</details>
 
-### Build Menu Bar App from Source
+## How it works
 
-Don't want a terminal window? Build the SwiftUI app:
+<img src="assets/how-it-works.svg" alt="Without ViaDNS the ISP filter reads the name discord.com and blocks the connection. With ViaDNS the name is split into fragments, so the connection reaches Discord." width="100%">
+
+1. **Encrypted DNS:** names are resolved over HTTPS through Cloudflare, Quad9, or Google, whichever answers fastest.
+2. **Split handshake:** the first message of each HTTPS connection carries the site's name. ViaDNS splits it in two, so the filter cannot match it.
+3. **Automatic fallback:** the few servers that reject a split message get the normal one instead.
+
+## Commands
+
+The apps cover everyday use. The `viadns` command line tool can do a bit more:
+
+| System | Where to find it |
+|---|---|
+| macOS | `/Applications/ViaDNS.app/Contents/Resources/viadns` |
+| Windows | `%LOCALAPPDATA%\Programs\ViaDNS\viadns.exe` |
+| Linux | `~/.local/bin/viadns` |
+
+| Command | What it does |
+|---|---|
+| `viadns --system-proxy` | Run without the app. `Ctrl+C` stops it and restores your proxy settings |
+| `viadns doctor` | Check DNS, bypass, and Discord voice (UDP) |
+| `viadns bench` | Find your fastest DNS server |
+| `viadns update` | Install the latest release |
+| `viadns proxy-off` | Reset the system proxy if it ever stays on |
+
+To bypass only the sites you choose, along with Discord:
+
+```bash
+viadns --system-proxy --selective --bypass-domain roblox.com
+```
+
+<details>
+<summary><b>Build from source</b></summary>
+
+<br>
+
+You need [Rust](https://rustup.rs).
 
 ```bash
 cargo build --release
+./target/release/viadns --system-proxy
+```
+
+For the macOS menu bar app:
+
+```bash
 ./macos-app/scripts/bundle.sh
 open macos-app/dist/ViaDNS.app
 ```
 
-Click the **shield icon** in the top menu bar → hit **Play**.
-
----
-
-## Useful Commands
+For the Windows and Linux tray app:
 
 ```bash
-# Test DNS + DPI bypass + UDP (Discord voice) health
-./target/release/viadns doctor
-
-# Find your fastest DoH server
-./target/release/viadns bench
-
-# Only bypass specific domains instead of all sites
-./target/release/viadns --system-proxy --selective --bypass-domain roblox.com
-
-# Emergency reset if system proxy ever stays stuck ON
-./target/release/viadns proxy-off
-
-# Check for or install the latest release update
-./target/release/viadns update --check
-./target/release/viadns update
-
-# Auto-start at login (pick this OR the menu bar Play button, not both)
-./target/release/viadns service install -- --system-proxy
-./target/release/viadns service uninstall
+cargo build --release --manifest-path tray/Cargo.toml
 ```
 
----
+</details>
 
-## Limits
+## FAQ
 
-- Beats **DNS poisoning** and **SNI/DPI blocks**.
-- Does **not** bypass hard **IP-level blocks** (you need a VPN/tunnel for those).
-- Works with apps that follow macOS system proxy settings (Safari, Chrome, Discord, etc.).
+**Is this a VPN?**
+No. There is no remote server and no account. Sites still see your real IP address.
+
+**Which apps does it work with?**
+Any app that follows the system proxy settings, such as Chrome, Safari, Edge, and Discord.
+
+**A site is still blocked. Why?**
+ViaDNS gets past DNS and SNI (DPI) blocks. If your ISP blocks the site's IP address itself, you need a VPN.
+
+**An app says it is offline after I quit ViaDNS.**
+Restart that app. Some apps keep using the old proxy setting until they are reopened.
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle">
+  <rect width="880" height="330" rx="24" fill="#1D1024"/>
+  <g font-size="15" font-weight="600" text-anchor="start">
+    <text x="36" y="44" fill="#B9A6C4">Without ViaDNS</text>
+    <text x="36" y="196" fill="#FF8A8A">With ViaDNS</text>
+  </g>
+  <g fill="none" stroke-width="3" stroke-linecap="round">
+    <path d="M166 98H436" stroke="#7A6787"/>
+    <path d="M604 98H704" stroke="#4A3A56" stroke-dasharray="2 10"/>
+    <path d="M166 250H236M366 250H436M604 250H700" stroke="#FF6B6B"/>
+    <path d="M692 242L702 250L692 258" stroke="#FF6B6B" stroke-linejoin="round"/>
+  </g>
+  <g fill="#33213F">
+    <rect x="36" y="66" width="130" height="64" rx="14"/>
+    <rect x="436" y="66" width="168" height="64" rx="14"/>
+    <rect x="36" y="218" width="130" height="64" rx="14"/>
+    <rect x="436" y="218" width="168" height="64" rx="14"/>
+    <rect x="714" y="218" width="130" height="64" rx="14"/>
+  </g>
+  <rect x="714" y="66" width="130" height="64" rx="14" fill="none" stroke="#4A3A56" stroke-width="2" stroke-dasharray="6 6"/>
+  <rect x="236" y="218" width="130" height="64" rx="14" fill="#C93A7C"/>
+  <g font-size="17" font-weight="600" fill="#FFF1E6">
+    <text x="101" y="104">Your app</text>
+    <text x="520" y="93">ISP filter</text>
+    <text x="101" y="256">Your app</text>
+    <text x="301" y="256">ViaDNS</text>
+    <text x="520" y="245">ISP filter</text>
+    <text x="779" y="256">Discord</text>
+    <text x="779" y="104" fill="#7A6787">Discord</text>
+  </g>
+  <g font-size="13" fill="#CDBBD6">
+    <text x="520" y="115">reads the name, blocks it</text>
+    <text x="520" y="267">sees only fragments</text>
+  </g>
+  <g font-size="14" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">
+    <rect x="244" y="83" width="114" height="30" rx="8" fill="#5A4668"/>
+    <text x="301" y="103" fill="#FFF1E6">discord.com</text>
+    <rect x="332" y="180" width="58" height="26" rx="7" fill="#FF6B6B"/>
+    <text x="361" y="198" fill="#1D1024">disco</text>
+    <rect x="400" y="180" width="70" height="26" rx="7" fill="#FF6B6B"/>
+    <text x="435" y="198" fill="#1D1024">rd.com</text>
+  </g>
+  <circle cx="654" cy="98" r="17" fill="#FF6B6B"/>
+  <path d="M647 91L661 105M661 91L647 105" stroke="#1D1024" stroke-width="4" stroke-linecap="round"/>
+</svg>
