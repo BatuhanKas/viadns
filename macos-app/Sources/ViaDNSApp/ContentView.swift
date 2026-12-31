@@ -312,6 +312,18 @@ struct ContentView: View {
     private var diagnosticsTab: some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
+                TextField("Site that does not open, e.g. example.com", text: $model.siteAddress)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { model.checkSite() }
+
+                Button("Check Site") {
+                    model.checkSite()
+                }
+                .disabled(model.isBusy || model.siteAddress.isEmpty)
+            }
+            .controlSize(.small)
+
+            HStack(spacing: 8) {
                 Button {
                     model.runDoctor()
                 } label: {

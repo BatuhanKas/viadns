@@ -19,6 +19,7 @@ final class ViaDNSViewModel: ObservableObject {
     @Published var isServiceInstalled = false
     @Published var serviceStatusText = "Not installed"
     @Published var diagnosticOutput = "Run Doctor or Benchmark to inspect DoH latency, DPI bypass, and UDP health."
+    @Published var siteAddress = ""
     @Published var logs: [String] = []
     @Published var lastError: String?
     @Published var availableUpdate: String?
@@ -192,6 +193,12 @@ final class ViaDNSViewModel: ObservableObject {
     func runDoctor() {
         selectedTab = .diagnostics
         runOneShot(args: ["doctor"], label: "Running diagnostics…", writeToDiagnostics: true)
+    }
+
+    func checkSite() {
+        let site = siteAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !site.isEmpty, !isBusy else { return }
+        runOneShot(args: ["check", "--", site], label: "Checking \(site)…", writeToDiagnostics: true)
     }
 
     func runBench() {
