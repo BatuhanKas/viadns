@@ -98,6 +98,8 @@ The apps cover everyday use. The `viadns` command line tool can do a bit more:
 |---|---|
 | `viadns --system-proxy` | Run without the app. `Ctrl+C` stops it and restores your proxy settings |
 | `viadns check example.com` | Find out why a site does not open |
+| `viadns exclude add example.com` | Leave a site alone. `remove` undoes it, `list` shows all |
+| `viadns report --open` | Open a prefilled problem report on GitHub |
 | `viadns doctor` | Check DNS, bypass, and Discord voice (UDP) |
 | `viadns bench` | Find your fastest DNS server |
 | `viadns update` | Install the latest release |
@@ -146,6 +148,12 @@ Any app that follows the system proxy settings, such as Chrome, Safari, Edge, an
 
 **A site is still blocked. Why?**
 ViaDNS gets past DNS and SNI (DPI) blocks. If your ISP blocks the site's IP address itself, you need a VPN.
+
+**Can I keep a site out of ViaDNS?**
+Yes. On Windows, copy its address and choose Excluded Sites → Exclude Copied Site. On macOS, add it in Settings. On Linux, use `viadns exclude add`. The site then connects as if ViaDNS were off.
+
+**How do I report a problem?**
+Choose Report a Problem in the app. You see the whole report before anything is sent.
 
 **Another program already uses port 8080. Is that a problem?**
 No. ViaDNS moves to a free port and tells the system about it.
