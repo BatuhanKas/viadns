@@ -7,6 +7,16 @@ $TmpDir = Join-Path $env:TEMP ("viadns-install-" + [Guid]::NewGuid().ToString("N
 $ZipPath = Join-Path $TmpDir $Asset
 
 try {
+    $InternetSettingsPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+    $OwnProxy = "(^|;)\s*(https=)?127\.0\.0\.1:8080\s*(;|$)"
+    $InternetSettings = Get-ItemProperty -Path $InternetSettingsPath
+    $UsesOwnProxy = $InternetSettings.ProxyEnable -eq 1 -and $InternetSettings.ProxyServer -match $OwnProxy
+    $WasProtecting = $UsesOwnProxy -and (Get-Process -Name "viadns" -ErrorAction SilentlyContinue)
+    if ($UsesOwnProxy -and -not $WasProtecting) {
+        # Left behind by a ViaDNS that died. The download below would fail through it.
+        Set-ItemProperty -Path $InternetSettingsPath -Name ProxyEnable -Value 0
+    }
+
     New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
     Write-Host "Downloading latest $Asset from $Repo..."
     Invoke-WebRequest -Uri "https://github.com/$Repo/releases/latest/download/$Asset" -OutFile $ZipPath
@@ -20,8 +30,8 @@ try {
     Expand-Archive -Path $ZipPath -DestinationPath $InstallDir -Force
 
     # Force-stopping ViaDNS skips its proxy cleanup, which would leave Windows on a closed port.
-    $InternetSettings = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
-    if ($InternetSettings.ProxyServer -match "(^|;)\s*(https=)?127\.0\.0\.1:8080\s*(;|$)") {
+    $InternetSettings = Get-ItemProperty -Path $InternetSettingsPath
+    if ($InternetSettings.ProxyServer -match $OwnProxy) {
         & (Join-Path $InstallDir "viadns.exe") proxy-off | Out-Null
     }
 
@@ -43,7 +53,11 @@ try {
     Start-Process -FilePath "ie4uinit.exe" -ArgumentList "-show" -ErrorAction SilentlyContinue
 
     Write-Host "Launching ViaDNS..."
-    Start-Process -FilePath $TrayExe -WorkingDirectory $InstallDir
+    if ($WasProtecting) {
+        Start-Process -FilePath $TrayExe -WorkingDirectory $InstallDir -ArgumentList "--autostart"
+    } else {
+        Start-Process -FilePath $TrayExe -WorkingDirectory $InstallDir
+    }
     Write-Host "Done. Look for the ViaDNS icon in your bottom-right system tray."
 }
 finally {
