@@ -5,6 +5,7 @@ mod diagnostics;
 mod dpi;
 mod platform;
 mod proxy;
+mod recovery;
 mod server;
 mod service;
 mod updater;
@@ -104,6 +105,8 @@ enum Commands {
         #[arg(long)]
         service: Option<String>,
     },
+    /// Repair the system proxy if viadns died before restoring it
+    Recover,
     /// Manage the background auto-start service (launchd / systemd --user / Windows Run)
     Service {
         #[command(subcommand)]
@@ -326,10 +329,11 @@ async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usi
         }
         Commands::ProxyOff { service } => {
             let target = platform::resolve_target(service.as_deref())?;
-            platform::disable_https_proxy(&target)?;
+            recovery::finish(|| platform::disable_https_proxy(&target))?;
             info!(%target, "disabled system HTTPS proxy");
             Ok(())
         }
+        Commands::Recover => recovery::recover(),
         Commands::Service { action } => match action {
             ServiceAction::Install { args } => {
                 let path = service::install(&args)?;

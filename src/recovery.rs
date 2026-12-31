@@ -1,0 +1,250 @@
+//! Undoes the system proxy change when viadns died before it could, such as after a power loss.
+
+use std::env;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{anyhow, Context, Result};
+use serde::{Deserialize, Serialize};
+use tracing::info;
+
+use crate::platform::{self, ProxyState};
+
+/// Written before the system proxy is changed and deleted once it is restored.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub target: String,
+    pub host: String,
+    pub port: u16,
+    pub previous: ProxyState,
+}
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn open() -> Result<Self> {
+        let dir = state_dir().ok_or_else(|| anyhow!("no home directory"))?;
+        Self::at(dir)
+    }
+
+    fn at(dir: PathBuf) -> Result<Self> {
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("cannot create state directory {}", dir.display()))?;
+        Ok(Self { dir })
+    }
+
+    /// Held while the system proxy and the record change together, so that a repair at login
+    /// cannot undo what a viadns starting at the same moment is setting up.
+    pub fn lock(&self) -> Result<File> {
+        let file = File::create(self.dir.join("proxy.lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    pub fn load(&self) -> Option<Record> {
+        serde_json::from_slice(&fs::read(self.record_path()).ok()?).ok()
+    }
+
+    pub fn save(&self, record: &Record) -> Result<()> {
+        let mut file = File::create(self.record_path())?;
+        file.write_all(&serde_json::to_vec(record)?)?;
+        // The record is for sudden power loss, so it cannot stay in the write cache.
+        file.sync_all()?;
+        Ok(())
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        match fs::remove_file(self.record_path()) {
+            Err(err) if err.kind() != ErrorKind::NotFound => Err(err.into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn record_path(&self) -> PathBuf {
+        self.dir.join("proxy.json")
+    }
+}
+
+/// Restores the system proxy if it still points at a viadns that is gone.
+pub fn recover() -> Result<()> {
+    let store = Store::open()?;
+    let _lock = store.lock()?;
+    repair(&store, None)
+}
+
+/// The caller must hold the lock. `own` is the address the calling viadns has just bound, so
+/// anything else that used it before is gone.
+pub fn repair(store: &Store, own: Option<(&str, u16)>) -> Result<()> {
+    let Some(record) = store.load() else {
+        return Ok(());
+    };
+    let current = platform::get_https_proxy(&record.target)?;
+    if current.points_to(&record.host, record.port) {
+        let endpoint = (record.host.as_str(), record.port);
+        if own != Some(endpoint) && is_listening(&record.host, record.port) {
+            return Ok(());
+        }
+        platform::apply_https_proxy(&record.target, &record.previous)?;
+        info!(target = %record.target, "repaired system proxy left behind by viadns");
+    }
+    login_repair::remove();
+    store.clear()
+}
+
+/// Runs a change that takes viadns out of the system proxy, then forgets the record. A broken
+/// state directory must not keep the change from happening.
+pub fn finish(change: impl FnOnce() -> Result<()>) -> Result<()> {
+    let store = Store::open();
+    let _lock = store.as_ref().ok().and_then(|store| store.lock().ok());
+    change()?;
+    login_repair::remove();
+    store?.clear()
+}
+
+fn is_listening(host: &str, port: u16) -> bool {
+    (host, port).to_socket_addrs().is_ok_and(|mut addrs| {
+        addrs.any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok())
+    })
+}
+
+fn state_dir() -> Option<PathBuf> {
+    let from_env = |name| env::var_os(name).map(PathBuf::from);
+    if cfg!(target_os = "windows") {
+        Some(from_env("LOCALAPPDATA")?.join("ViaDNS"))
+    } else if cfg!(target_os = "macos") {
+        Some(from_env("HOME")?.join("Library/Application Support/ViaDNS"))
+    } else {
+        let base =
+            from_env("XDG_STATE_HOME").or_else(|| Some(from_env("HOME")?.join(".local/state")))?;
+        Some(base.join("viadns"))
+    }
+}
+
+/// Runs `recover` at the next login, for users who do not start viadns automatically.
+#[cfg(target_os = "windows")]
+pub mod login_repair {
+    use std::env;
+
+    use anyhow::Result;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
+    use winreg::RegKey;
+
+    // Windows deletes RunOnce entries when it runs them.
+    const RUN_ONCE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+    const VALUE_NAME: &str = "ViaDNSRepair";
+
+    pub fn install() -> Result<()> {
+        let exe = env::current_exe()?;
+        // The tray has no console window that would flash at login.
+        let tray = exe.with_file_name("viadns-tray.exe");
+        let command = if tray.is_file() {
+            format!("\"{}\" --recover", tray.display())
+        } else {
+            format!("\"{}\" recover", exe.display())
+        };
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_ONCE_KEY)?;
+        key.set_value(VALUE_NAME, &command)?;
+        Ok(())
+    }
+
+    pub fn remove() {
+        if let Ok(key) =
+            RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_ONCE_KEY, KEY_WRITE)
+        {
+            let _ = key.delete_value(VALUE_NAME);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub mod login_repair {
+    use std::env;
+    use std::fs;
+    use std::path::PathBuf;
+
+    use anyhow::{anyhow, Result};
+
+    pub fn install() -> Result<()> {
+        let path = entry_path().ok_or_else(|| anyhow!("HOME is not set"))?;
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let exe = env::current_exe()?;
+        fs::write(
+            path,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=ViaDNS connection repair\n\
+                 Exec=\"{}\" recover\nNoDisplay=true\nTerminal=false\n",
+                exe.display()
+            ),
+        )?;
+        Ok(())
+    }
+
+    pub fn remove() {
+        if let Some(path) = entry_path() {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    fn entry_path() -> Option<PathBuf> {
+        let config = env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+        Some(config.join("autostart").join("viadns-repair.desktop"))
+    }
+}
+
+/// macOS shows a "Background Items Added" alert for every new login item, so there the repair
+/// only runs when the app opens.
+#[cfg(target_os = "macos")]
+pub mod login_repair {
+    pub fn install() -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    pub fn remove() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stores_and_clears_the_previous_proxy() {
+        let dir = env::temp_dir().join(format!("viadns-recovery-{}", std::process::id()));
+        let store = Store::at(dir.clone()).unwrap();
+        let record = Record {
+            target: "Wi-Fi".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 8080,
+            previous: ProxyState {
+                enabled: true,
+                server: "10.0.0.9".to_string(),
+                port: 3128,
+            },
+        };
+
+        assert_eq!(store.load(), None);
+        store.save(&record).unwrap();
+        assert_eq!(store.load(), Some(record));
+        store.clear().unwrap();
+        store.clear().unwrap();
+        assert_eq!(store.load(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn detects_whether_a_proxy_is_listening() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(is_listening("127.0.0.1", port));
+        drop(listener);
+        assert!(!is_listening("127.0.0.1", port));
+    }
+}

@@ -1,5 +1,8 @@
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
+
+use crate::recovery::{self, login_repair, Record, Store};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -16,7 +19,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows as imp;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyState {
     pub enabled: bool,
     pub server: String,
@@ -29,15 +32,42 @@ pub struct ProxyGuard {
     restored: bool,
 }
 
+impl ProxyState {
+    const DISABLED: Self = Self {
+        enabled: false,
+        server: String::new(),
+        port: 0,
+    };
+
+    pub fn points_to(&self, host: &str, port: u16) -> bool {
+        self.enabled && self.server == host && self.port == port
+    }
+}
+
 impl ProxyGuard {
     pub fn enable(target: &str, host: &str, port: u16) -> Result<Self> {
+        let store = Store::open()?;
+        let _lock = store.lock()?;
+
+        // Can fail for good, for example when the recorded network adapter was removed.
+        if let Err(err) = recovery::repair(&store, Some((host, port))) {
+            warn!(error = %err, "failed to repair the system proxy from the last run");
+        }
         let mut previous = get_https_proxy(target)?;
         // Never snapshot our own proxy endpoint as the restore target,
         // otherwise stopping viadns leaves the OS pointing at a closed port.
-        if should_disable_on_restore(&previous, host, port) {
-            previous.enabled = false;
-            previous.server.clear();
-            previous.port = 0;
+        if previous.points_to(host, port) {
+            previous = ProxyState::DISABLED;
+        }
+
+        store.save(&Record {
+            target: target.to_string(),
+            host: host.to_string(),
+            port,
+            previous: previous.clone(),
+        })?;
+        if let Err(err) = login_repair::install() {
+            warn!(error = %err, "failed to schedule the proxy repair at login");
         }
         set_https_proxy(target, host, port)?;
         info!(target, host, port, "enabled system HTTPS proxy");
@@ -54,16 +84,7 @@ impl ProxyGuard {
         }
         self.restored = true;
 
-        let res = if self.previous.enabled
-            && !self.previous.server.is_empty()
-            && self.previous.port > 0
-        {
-            set_https_proxy(&self.target, &self.previous.server, self.previous.port)
-        } else {
-            disable_https_proxy(&self.target)
-        };
-
-        match res {
+        match recovery::finish(|| apply_https_proxy(&self.target, &self.previous)) {
             Ok(()) => info!(target = %self.target, "restored system HTTPS proxy"),
             Err(err) => {
                 warn!(target = %self.target, error = %err, "failed to restore system HTTPS proxy")
@@ -94,8 +115,13 @@ pub fn disable_https_proxy(target: &str) -> Result<()> {
     imp::disable_https_proxy(target)
 }
 
-pub(crate) fn should_disable_on_restore(state: &ProxyState, host: &str, port: u16) -> bool {
-    !state.enabled || (state.server == host && state.port == port)
+/// Sets the proxy to a saved state, or turns it off if there was none.
+pub fn apply_https_proxy(target: &str, state: &ProxyState) -> Result<()> {
+    if state.enabled && !state.server.is_empty() && state.port > 0 {
+        set_https_proxy(target, &state.server, state.port)
+    } else {
+        disable_https_proxy(target)
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -237,20 +263,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn avoids_restoring_own_proxy_endpoint() {
+    fn recognizes_own_proxy_endpoint() {
         let own = ProxyState {
             enabled: true,
             server: "127.0.0.1".to_string(),
             port: 8080,
         };
-        assert!(should_disable_on_restore(&own, "127.0.0.1", 8080));
+        assert!(own.points_to("127.0.0.1", 8080));
 
         let other = ProxyState {
             enabled: true,
             server: "10.0.0.1".to_string(),
             port: 3128,
         };
-        assert!(!should_disable_on_restore(&other, "127.0.0.1", 8080));
+        assert!(!other.points_to("127.0.0.1", 8080));
+        assert!(!ProxyState::DISABLED.points_to("", 0));
     }
 
     #[test]
