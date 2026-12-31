@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(target_os = "windows")]
+mod clipboard;
 mod daemon;
 #[cfg(target_os = "windows")]
 mod dialog;
@@ -20,6 +22,9 @@ use tray_icon::{TrayIcon, TrayIconBuilder};
 
 use crate::daemon::DaemonController;
 use crate::icon::TrayIcons;
+
+#[cfg(target_os = "windows")]
+const CHECK_SITE_LABEL: &str = "Check Copied Site";
 
 fn main() {
     // Started once at login by viadns itself after a shutdown it could not clean up.
@@ -57,6 +62,8 @@ fn main() {
         controller.is_service_installed(),
         None,
     );
+    #[cfg(target_os = "windows")]
+    let check_item = MenuItem::new(CHECK_SITE_LABEL, true, None);
     let doctor_item = MenuItem::new("Run Doctor", true, None);
     let update_item = MenuItem::new("Check for Updates", true, None);
     let restore_item = MenuItem::new("Restore System Proxy", true, None);
@@ -70,6 +77,8 @@ fn main() {
     menu.append(&autostart_item).expect("append autostart");
     menu.append(&PredefinedMenuItem::separator())
         .expect("append sep");
+    #[cfg(target_os = "windows")]
+    menu.append(&check_item).expect("append check");
     menu.append(&doctor_item).expect("append doctor");
     menu.append(&update_item).expect("append update");
     menu.append(&restore_item).expect("append restore");
@@ -94,6 +103,8 @@ fn main() {
     let mut quit_answer: Option<std::sync::mpsc::Receiver<bool>> = None;
     #[cfg(target_os = "windows")]
     let mut update_answer: Option<std::sync::mpsc::Receiver<bool>> = None;
+    #[cfg(target_os = "windows")]
+    let mut site_result: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
     // Asked once per version, so choosing No stays quiet until ViaDNS is opened again.
     #[cfg(target_os = "windows")]
     let mut asked_version: Option<String> = None;
@@ -129,6 +140,14 @@ fn main() {
         }
 
         while let Ok(menu_event) = menu_rx.try_recv() {
+            #[cfg(target_os = "windows")]
+            if menu_event.id == *check_item.id() {
+                check_item.set_enabled(false);
+                check_item.set_text("Checking…");
+                let copied = clipboard::read_text().unwrap_or_default();
+                site_result = Some(controller.spawn_site_check(copied));
+                continue;
+            }
             if menu_event.id == toggle_id {
                 let result = if controller.is_running() {
                     controller.stop();
@@ -195,6 +214,14 @@ fn main() {
                 *control_flow = ControlFlow::Exit;
                 return;
             }
+        }
+
+        #[cfg(target_os = "windows")]
+        if let Some(Ok(result)) = site_result.as_ref().map(|result| result.try_recv()) {
+            site_result = None;
+            check_item.set_text(CHECK_SITE_LABEL);
+            check_item.set_enabled(true);
+            prompts::show_site_result(result);
         }
 
         if let Some(rx) = update_rx.as_ref() {

@@ -2,7 +2,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::thread;
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IDOK, IDYES, MB_OKCANCEL, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE,
+    IDOK, IDYES, MB_OK, MB_OKCANCEL, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE,
 };
 
 use crate::dialog;
@@ -28,6 +28,14 @@ pub fn ask_update(version: &str) -> Receiver<bool> {
         MB_YESNO,
         IDYES,
     )
+}
+
+/// `result` is `None` if the clipboard did not contain a site address.
+pub fn show_site_result(result: Option<String>) {
+    let text = result.unwrap_or_else(|| {
+        "Copy the address of the site first, then choose Check Copied Site again.".to_string()
+    });
+    thread::spawn(move || dialog::show(&text, MB_OK));
 }
 
 fn ask(text: String, buttons: MESSAGEBOX_STYLE, accept: MESSAGEBOX_RESULT) -> Receiver<bool> {

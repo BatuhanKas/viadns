@@ -15,6 +15,10 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(target_os = "windows")]
 const TRAY_VALUE: &str = "viadns-tray";
 
+// Windows limits the length of a command line, and anything longer is not an address anyway.
+#[cfg(target_os = "windows")]
+const MAX_ADDRESS_LEN: usize = 4096;
+
 const UPDATE_CHECK_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(5),
     Duration::from_secs(15),
@@ -268,6 +272,27 @@ impl DaemonController {
             let latest =
                 output.and_then(|out| parse_update_check(&String::from_utf8_lossy(&out.stdout)));
             let _ = tx.send(latest);
+        });
+        rx
+    }
+
+    /// Sends the explanation to show, or nothing if the text is not a site address.
+    #[cfg(target_os = "windows")]
+    pub fn spawn_site_check(&self, text: String) -> std::sync::mpsc::Receiver<Option<String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let binary = self.binary.clone();
+        std::thread::spawn(move || {
+            let result = Some(text)
+                .filter(|text| text.len() <= MAX_ADDRESS_LEN)
+                .and_then(|text| {
+                    hidden_command(&binary)
+                        .args(["check", "--", text.trim()])
+                        .output()
+                        .ok()
+                })
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+            let _ = tx.send(result);
         });
         rx
     }
