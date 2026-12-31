@@ -7,6 +7,7 @@ mod exclusions;
 mod platform;
 mod proxy;
 mod recovery;
+mod report;
 mod server;
 mod service;
 mod site_check;
@@ -127,6 +128,15 @@ enum Commands {
         #[command(subcommand)]
         action: ExcludeAction,
     },
+    /// Show details for a problem report
+    Report {
+        /// More text to include, such as an error message
+        #[arg(long, default_value = "", allow_hyphen_values = true)]
+        details: String,
+        /// Also open a prefilled issue on GitHub
+        #[arg(long, default_value_t = false)]
+        open: bool,
+    },
     /// Benchmark DoH upstream latency (warm steady-state RTT)
     Bench {
         /// Domain to resolve during the benchmark
@@ -179,7 +189,7 @@ async fn main() -> Result<()> {
 
     // The apps show or read the output of these as it is, so it must not contain log lines.
     let default_level = match cli.command {
-        Some(Commands::Check { .. } | Commands::Exclude { .. }) => "off",
+        Some(Commands::Check { .. } | Commands::Exclude { .. } | Commands::Report { .. }) => "off",
         _ => "info",
     };
     let filter =
@@ -421,6 +431,7 @@ async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usi
             }
             Ok(())
         }
+        Commands::Report { details, open } => report::run(&details, open),
         Commands::Bench { domain, rounds } => {
             diagnostics::run_bench(upstreams, &domain, rounds).await
         }
