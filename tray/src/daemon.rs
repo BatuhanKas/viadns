@@ -25,6 +25,13 @@ const UPDATE_CHECK_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(30),
 ];
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum UpdateCheck {
+    Available(String),
+    UpToDate,
+    Failed,
+}
+
 pub struct DaemonController {
     binary: PathBuf,
     child: Option<Child>,
@@ -251,7 +258,11 @@ impl DaemonController {
         }
     }
 
-    pub fn spawn_update_check(&self) -> std::sync::mpsc::Receiver<Option<String>> {
+    /// `wait_for_network` keeps retrying, because at login the network is often not up yet.
+    pub fn spawn_update_check(
+        &self,
+        wait_for_network: bool,
+    ) -> std::sync::mpsc::Receiver<UpdateCheck> {
         let (tx, rx) = std::sync::mpsc::channel();
         let binary = self.binary.clone();
         std::thread::spawn(move || {
@@ -259,19 +270,21 @@ impl DaemonController {
                 hidden_command(&binary)
                     .args(["update", "--check"])
                     .output()
-                    .ok()
-                    .filter(|out| out.status.success())
+                    .map_or(UpdateCheck::Failed, |out| {
+                        parse_update_check(&String::from_utf8_lossy(&out.stdout))
+                    })
             };
-            // The network is often not up yet when the tray starts at login.
-            let output = check().or_else(|| {
-                UPDATE_CHECK_RETRY_DELAYS.iter().find_map(|&delay| {
+            let mut result = check();
+            if wait_for_network {
+                for delay in UPDATE_CHECK_RETRY_DELAYS {
+                    if result != UpdateCheck::Failed {
+                        break;
+                    }
                     std::thread::sleep(delay);
-                    check()
-                })
-            });
-            let latest =
-                output.and_then(|out| parse_update_check(&String::from_utf8_lossy(&out.stdout)));
-            let _ = tx.send(latest);
+                    result = check();
+                }
+            }
+            let _ = tx.send(result);
         });
         rx
     }
@@ -393,14 +406,17 @@ Terminal=false\n",
     )
 }
 
-fn parse_update_check(stdout: &str) -> Option<String> {
-    if !stdout.contains("update_available=true") {
-        return None;
-    }
-    stdout
+fn parse_update_check(stdout: &str) -> UpdateCheck {
+    let latest = stdout
         .split_whitespace()
-        .find_map(|tok| tok.strip_prefix("latest="))
-        .map(ToOwned::to_owned)
+        .find_map(|tok| tok.strip_prefix("latest="));
+    match latest {
+        Some(version) if stdout.contains("update_available=true") => {
+            UpdateCheck::Available(version.to_owned())
+        }
+        Some(_) => UpdateCheck::UpToDate,
+        None => UpdateCheck::Failed,
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -490,6 +506,20 @@ mod tests {
         assert!(entry.contains("Exec=\"/home/a b/.local/bin/viadns-tray\" --autostart\n"));
         assert!(autostart_entry(exe, false).contains("--autostart --selective\n"));
     }
+
+    #[test]
+    fn distinguishes_update_check_results() {
+        assert_eq!(
+            parse_update_check("update_available=true current=1.2.6 latest=1.2.7 url=x"),
+            UpdateCheck::Available("1.2.7".to_string())
+        );
+        assert_eq!(
+            parse_update_check("update_available=false current=1.2.6 latest=1.2.6"),
+            UpdateCheck::UpToDate
+        );
+        assert_eq!(parse_update_check(""), UpdateCheck::Failed);
+    }
+
     #[cfg(unix)]
     #[test]
     fn stop_keeps_the_process_until_shut_down() {

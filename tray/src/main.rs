@@ -20,7 +20,7 @@ use tao::event_loop::{ControlFlow, EventLoop};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
-use crate::daemon::DaemonController;
+use crate::daemon::{DaemonController, UpdateCheck};
 use crate::icon::TrayIcons;
 
 #[cfg(target_os = "windows")]
@@ -97,7 +97,8 @@ fn main() {
     let event_loop = EventLoop::new();
     let mut was_running = false;
     let mut last_poll = Instant::now();
-    let mut update_rx = Some(controller.spawn_update_check());
+    let mut update_rx = Some(controller.spawn_update_check(true));
+    let mut update_requested = false;
     let mut update_available: Option<String> = None;
     #[cfg(target_os = "windows")]
     let mut quit_answer: Option<std::sync::mpsc::Receiver<bool>> = None;
@@ -155,7 +156,7 @@ fn main() {
                 } else {
                     // The tray can stay open for weeks, so the check at launch is not enough.
                     if update_available.is_none() && update_rx.is_none() {
-                        update_rx = Some(controller.spawn_update_check());
+                        update_rx = Some(controller.spawn_update_check(true));
                     }
                     controller.start()
                 };
@@ -185,7 +186,8 @@ fn main() {
                     install_update = true;
                 } else {
                     update_item.set_text("Checking…");
-                    update_rx = Some(controller.spawn_update_check());
+                    update_requested = true;
+                    update_rx = Some(controller.spawn_update_check(false));
                 }
             } else if menu_event.id == restore_id {
                 if controller.is_running() {
@@ -221,23 +223,44 @@ fn main() {
             site_result = None;
             check_item.set_text(CHECK_SITE_LABEL);
             check_item.set_enabled(true);
-            prompts::show_site_result(result);
+            prompts::notify(result.unwrap_or_else(|| {
+                "Copy the address of the site first, then choose Check Copied Site again."
+                    .to_string()
+            }));
         }
 
         if let Some(rx) = update_rx.as_ref() {
             if let Ok(result) = rx.try_recv() {
                 update_rx = None;
-                update_available = result;
-                if let Some(ver) = &update_available {
-                    update_item.set_text(format!("Update Available (v{ver})"));
-                    let _ = tray.set_tooltip(Some(format!("viadns — Update v{ver} available")));
-                    #[cfg(target_os = "windows")]
-                    if asked_version.as_ref() != Some(ver) {
-                        asked_version = Some(ver.clone());
-                        update_answer = Some(prompts::ask_update(ver));
+                let requested = std::mem::take(&mut update_requested);
+                match result {
+                    UpdateCheck::Available(ver) => {
+                        update_item.set_text(format!("Update Available (v{ver})"));
+                        let _ = tray.set_tooltip(Some(format!("viadns — Update v{ver} available")));
+                        #[cfg(target_os = "windows")]
+                        if asked_version.as_ref() != Some(&ver) {
+                            asked_version = Some(ver.clone());
+                            update_answer = Some(prompts::ask_update(&ver));
+                        }
+                        update_available = Some(ver);
                     }
-                } else {
-                    update_item.set_text("Check for Updates");
+                    UpdateCheck::UpToDate | UpdateCheck::Failed if !requested => {
+                        update_item.set_text("Check for Updates");
+                    }
+                    UpdateCheck::UpToDate => report_update_check(
+                        "No update available",
+                        concat!(
+                            "You already have the latest version (v",
+                            env!("CARGO_PKG_VERSION"),
+                            ")."
+                        ),
+                        &update_item,
+                    ),
+                    UpdateCheck::Failed => report_update_check(
+                        "Could not check for updates",
+                        "Check your internet connection and try again.",
+                        &update_item,
+                    ),
                 }
             }
         }
@@ -261,7 +284,9 @@ fn main() {
                     show_error(&err, &tray, &status_item);
                     update_item.set_text(format!("Update Available (v{ver})"));
                     #[cfg(target_os = "windows")]
-                    update_notice::show_failed(err);
+                    prompts::notify(format!(
+                        "ViaDNS could not be updated. You can try again from the tray menu.\n\n{err}"
+                    ));
                 }
             }
         }
@@ -285,6 +310,18 @@ fn main() {
 
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(120));
     });
+}
+
+#[cfg(target_os = "windows")]
+fn report_update_check(title: &str, details: &str, update_item: &MenuItem) {
+    update_item.set_text("Check for Updates");
+    prompts::notify(format!("{title}\n\n{details}"));
+}
+
+/// Linux has no message box here, so the menu item itself shows the result.
+#[cfg(not(target_os = "windows"))]
+fn report_update_check(title: &str, _details: &str, update_item: &MenuItem) {
+    update_item.set_text(title);
 }
 
 /// Linux trays have no tooltip, so errors also go into the menu.

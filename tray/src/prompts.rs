@@ -30,11 +30,9 @@ pub fn ask_update(version: &str) -> Receiver<bool> {
     )
 }
 
-/// `result` is `None` if the clipboard did not contain a site address.
-pub fn show_site_result(result: Option<String>) {
-    let text = result.unwrap_or_else(|| {
-        "Copy the address of the site first, then choose Check Copied Site again.".to_string()
-    });
+/// Shows a message without waiting for it to be closed.
+pub fn notify(text: impl Into<String>) {
+    let text = text.into();
     thread::spawn(move || dialog::show(&text, MB_OK));
 }
 
