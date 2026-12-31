@@ -226,15 +226,7 @@ fn install_unix_tar(
 ) -> Result<()> {
     let extract_dir = tmp_dir.join("extracted");
     fs::create_dir_all(&extract_dir)?;
-    let status = Command::new("tar")
-        .arg("-xzf")
-        .arg(archive)
-        .arg("-C")
-        .arg(&extract_dir)
-        .status()?;
-    if !status.success() {
-        return Err(anyhow!("tar failed to extract {}", archive.display()));
-    }
+    extract_with_tar(archive, &extract_dir)?;
 
     replace_unix_binary(&extract_dir.join("viadns"), &install_dir.join("viadns"))?;
     if let Some(tray_path) = &tray_sibling {
@@ -253,6 +245,32 @@ fn install_unix_tar(
 
     let _ = fs::remove_dir_all(tmp_dir);
     Ok(())
+}
+
+fn extract_with_tar(archive: &Path, dest: &Path) -> Result<()> {
+    let tar = tar_path();
+    let status = Command::new(&tar)
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(dest)
+        .status()
+        .with_context(|| format!("failed to run {}", tar.display()))?;
+    if !status.success() {
+        return Err(anyhow!("tar failed to extract {}", archive.display()));
+    }
+    Ok(())
+}
+
+/// Windows ships a tar that also reads zip files. PowerShell's Expand-Archive breaks when viadns
+/// was started from PowerShell 7, and another tar in PATH, such as Git's, cannot read zip files.
+fn tar_path() -> PathBuf {
+    if cfg!(target_os = "windows") {
+        let root = env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        PathBuf::from(root).join(r"System32\tar.exe")
+    } else {
+        PathBuf::from("tar")
+    }
 }
 
 fn replace_unix_binary(src: &Path, dest: &Path) -> Result<()> {
@@ -279,17 +297,7 @@ fn install_windows_zip(
 ) -> Result<()> {
     let extract_dir = tmp_dir.join("extracted");
     fs::create_dir_all(&extract_dir)?;
-    let ps = format!(
-        "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-        escape_ps(&archive.display().to_string()),
-        escape_ps(&extract_dir.display().to_string())
-    );
-    let status = Command::new("powershell")
-        .args(["-NoProfile", "-Command", &ps])
-        .status()?;
-    if !status.success() {
-        return Err(anyhow!("Expand-Archive failed for {}", archive.display()));
-    }
+    extract_with_tar(archive, &extract_dir)?;
 
     // viadns.exe carries the version used by update checks, so it is replaced last: a failed
     // tray replacement must leave the update available for a retry.
@@ -473,10 +481,6 @@ fn escape_sh(input: &str) -> String {
     input.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn escape_ps(input: &str) -> String {
-    input.replace('\'', "''")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,5 +571,31 @@ mod tests {
             Some("viadns-linux-x86_64.tar.gz")
         );
         assert_eq!(select_asset("windows", "aarch64", true), None);
+    }
+
+    #[test]
+    fn extracts_release_archive_format() {
+        let dir = env::temp_dir().join(format!("viadns-extract-test-{}", std::process::id()));
+        let extracted = dir.join("extracted");
+        fs::create_dir_all(&extracted).unwrap();
+        fs::write(dir.join("viadns"), b"binary").unwrap();
+        let archive = dir.join(if cfg!(target_os = "windows") {
+            "release.zip"
+        } else {
+            "release.tar.gz"
+        });
+        let status = Command::new(tar_path())
+            .arg("-acf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&dir)
+            .arg("viadns")
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        extract_with_tar(&archive, &extracted).unwrap();
+        assert_eq!(fs::read(extracted.join("viadns")).unwrap(), b"binary");
+        fs::remove_dir_all(dir).unwrap();
     }
 }
