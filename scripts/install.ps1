@@ -8,7 +8,13 @@ $ZipPath = Join-Path $TmpDir $Asset
 
 try {
     $InternetSettingsPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
-    $OwnProxy = "(^|;)\s*(https=)?127\.0\.0\.1:8080\s*(;|$)"
+    # ViaDNS notes its port while protection is on. It moves if another program uses 8080.
+    $OwnPort = 8080
+    $RecordPath = Join-Path $env:LOCALAPPDATA "ViaDNS\proxy.json"
+    if (Test-Path $RecordPath) {
+        try { $OwnPort = [int](Get-Content -Raw -Path $RecordPath | ConvertFrom-Json).port } catch { }
+    }
+    $OwnProxy = "(^|;)\s*(https=)?127\.0\.0\.1:${OwnPort}\s*(;|$)"
     $InternetSettings = Get-ItemProperty -Path $InternetSettingsPath
     $UsesOwnProxy = $InternetSettings.ProxyEnable -eq 1 -and $InternetSettings.ProxyServer -match $OwnProxy
     $WasProtecting = $UsesOwnProxy -and (Get-Process -Name "viadns" -ErrorAction SilentlyContinue)
