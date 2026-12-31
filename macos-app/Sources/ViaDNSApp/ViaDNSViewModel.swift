@@ -20,6 +20,8 @@ final class ViaDNSViewModel: ObservableObject {
     @Published var serviceStatusText = "Not installed"
     @Published var diagnosticOutput = "Run Doctor or Benchmark to inspect DoH latency, DPI bypass, and UDP health."
     @Published var siteAddress = ""
+    @Published var excludedSites: [String] = []
+    @Published var newExcludedSite = ""
     @Published var logs: [String] = []
     @Published var lastError: String?
     @Published var availableUpdate: String?
@@ -36,6 +38,7 @@ final class ViaDNSViewModel: ObservableObject {
     private var daemonProcess: Process?
     private var controlPipe: Pipe?
     private var outputPipe: Pipe?
+    private var lastSiteCheck = ""
     private var afterDaemonExit: (() -> Void)?
     private let maxLogLines = 100
 
@@ -45,6 +48,7 @@ final class ViaDNSViewModel: ObservableObject {
         }
         recoverSystemProxy()
         refreshServiceStatus()
+        refreshExcludedSites()
         checkForUpdates(silent: true)
     }
 
@@ -198,7 +202,65 @@ final class ViaDNSViewModel: ObservableObject {
     func checkSite() {
         let site = siteAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !site.isEmpty, !isBusy else { return }
-        runOneShot(args: ["check", "--", site], label: "Checking \(site)…", writeToDiagnostics: true)
+        runOneShot(args: ["check", "--", site], label: "Checking \(site)…", writeToDiagnostics: true) {
+            [weak self] in self?.lastSiteCheck = $0
+        }
+    }
+
+    /// Opens a prefilled GitHub issue. The user sees the whole report there before sending it.
+    func reportProblem() {
+        var details: [String] = []
+        if let lastError {
+            details.append("Last error: \(lastError)")
+        }
+        if !lastSiteCheck.isEmpty {
+            details.append("Last site check: \(lastSiteCheck)")
+        }
+        runOneShot(
+            args: ["report", "--open", "--details", details.joined(separator: "\n\n")],
+            label: "Preparing the report…",
+            writeToDiagnostics: true
+        )
+    }
+
+    func excludeSite() {
+        let site = newExcludedSite.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !site.isEmpty else { return }
+        changeExcludedSite("add", site) { [weak self] in self?.newExcludedSite = "" }
+    }
+
+    func includeSite(_ site: String) {
+        changeExcludedSite("remove", site)
+    }
+
+    private func changeExcludedSite(
+        _ action: String,
+        _ site: String,
+        onSuccess: (@MainActor @Sendable () -> Void)? = nil
+    ) {
+        guard let binary = resolvedBinaryURL else { return }
+        Task.detached {
+            let (code, output) = Self.executeSyncWithStatus(binary: binary, args: ["exclude", action, "--", site])
+            await MainActor.run { [weak self] in
+                if code == 0 {
+                    self?.lastError = nil
+                    onSuccess?()
+                } else {
+                    self?.lastError = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                self?.refreshExcludedSites()
+            }
+        }
+    }
+
+    private func refreshExcludedSites() {
+        guard let binary = resolvedBinaryURL else { return }
+        Task.detached {
+            let (code, output) = Self.executeSyncWithStatus(binary: binary, args: ["exclude", "list"])
+            guard code == 0 else { return }
+            let sites = output.split(separator: "\n").map(String.init)
+            await MainActor.run { [weak self] in self?.excludedSites = sites }
+        }
     }
 
     func runBench() {

@@ -272,6 +272,8 @@ struct ContentView: View {
                 }
             }
 
+            excludedSitesCard
+
             card {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -305,6 +307,52 @@ struct ContentView: View {
                 }
                 .controlSize(.small)
                 .disabled(model.isBusy)
+            }
+        }
+    }
+
+    private var excludedSitesCard: some View {
+        card {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Excluded Sites (ViaDNS leaves these alone)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    TextField("example.com", text: $model.newExcludedSite)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { model.excludeSite() }
+                    Button("Exclude") {
+                        model.excludeSite()
+                    }
+                    .disabled(model.newExcludedSite.isEmpty)
+                }
+                .controlSize(.small)
+
+                if !model.excludedSites.isEmpty {
+                    ScrollView {
+                        VStack(spacing: 3) {
+                            ForEach(model.excludedSites, id: \.self) { site in
+                                HStack {
+                                    Text(site)
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
+                                    Button {
+                                        model.includeSite(site)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(.secondary)
+                                    .help("Use ViaDNS for \(site) again")
+                                    .accessibilityLabel("Remove \(site)")
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: min(CGFloat(model.excludedSites.count) * 19, 76))
+                }
             }
         }
     }
@@ -344,6 +392,15 @@ struct ContentView: View {
                 .controlSize(.small)
                 .disabled(model.isBusy)
             }
+
+            Button {
+                model.reportProblem()
+            } label: {
+                Label("Report a Problem", systemImage: "exclamationmark.bubble")
+                    .frame(maxWidth: .infinity)
+            }
+            .controlSize(.small)
+            .disabled(model.isBusy)
 
             ScrollView {
                 Text(model.diagnosticOutput)
