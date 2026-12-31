@@ -5,7 +5,7 @@ mod daemon;
 mod dialog;
 mod icon;
 #[cfg(target_os = "windows")]
-mod quit_prompt;
+mod prompts;
 #[cfg(target_os = "windows")]
 mod single_instance;
 #[cfg(target_os = "windows")]
@@ -83,6 +83,11 @@ fn main() {
     let mut update_available: Option<String> = None;
     #[cfg(target_os = "windows")]
     let mut quit_answer: Option<std::sync::mpsc::Receiver<bool>> = None;
+    #[cfg(target_os = "windows")]
+    let mut update_answer: Option<std::sync::mpsc::Receiver<bool>> = None;
+    // Asked once per version, so choosing No stays quiet until ViaDNS is opened again.
+    #[cfg(target_os = "windows")]
+    let mut asked_version: Option<String> = None;
 
     let toggle_id = toggle_item.id().clone();
     let bypass_id = bypass_all_item.id().clone();
@@ -93,6 +98,8 @@ fn main() {
     let quit_id = quit_item.id().clone();
 
     event_loop.run(move |event, _, control_flow| {
+        let mut install_update = false;
+
         #[cfg(target_os = "linux")]
         while gtk::events_pending() {
             gtk::main_iteration_do(false);
@@ -117,6 +124,10 @@ fn main() {
                     controller.stop();
                     Ok(())
                 } else {
+                    // The tray can stay open for weeks, so the check at launch is not enough.
+                    if update_available.is_none() && update_rx.is_none() {
+                        update_rx = Some(controller.spawn_update_check());
+                    }
                     controller.start()
                 };
                 was_running = controller.is_running();
@@ -142,23 +153,7 @@ fn main() {
                 let _ = controller.run_doctor_to_file();
             } else if menu_event.id == update_id {
                 if update_available.is_some() {
-                    update_item.set_text("Updating…");
-                    match controller.install_update_and_relaunch() {
-                        Ok(()) => {
-                            *control_flow = ControlFlow::Exit;
-                            return;
-                        }
-                        Err(err) => {
-                            was_running = controller.is_running();
-                            sync_ui(was_running, &tray, &icons, &status_item, &toggle_item);
-                            show_error(&err, &tray, &status_item);
-                            if let Some(ver) = &update_available {
-                                update_item.set_text(format!("Update Available (v{ver})"));
-                            } else {
-                                update_item.set_text("Check for Updates");
-                            }
-                        }
-                    }
+                    install_update = true;
                 } else {
                     update_item.set_text("Checking…");
                     update_rx = Some(controller.spawn_update_check());
@@ -173,7 +168,7 @@ fn main() {
             } else if menu_event.id == quit_id {
                 #[cfg(target_os = "windows")]
                 if controller.has_process() {
-                    quit_answer.get_or_insert_with(quit_prompt::ask);
+                    quit_answer.get_or_insert_with(prompts::ask_quit);
                     continue;
                 }
                 controller.shut_down();
@@ -199,8 +194,37 @@ fn main() {
                 if let Some(ver) = &update_available {
                     update_item.set_text(format!("Update Available (v{ver})"));
                     let _ = tray.set_tooltip(Some(format!("viadns — Update v{ver} available")));
+                    #[cfg(target_os = "windows")]
+                    if asked_version.as_ref() != Some(ver) {
+                        asked_version = Some(ver.clone());
+                        update_answer = Some(prompts::ask_update(ver));
+                    }
                 } else {
                     update_item.set_text("Check for Updates");
+                }
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        if let Some(Ok(accepted)) = update_answer.as_ref().map(|answer| answer.try_recv()) {
+            update_answer = None;
+            install_update |= accepted;
+        }
+
+        if let (true, Some(ver)) = (install_update, &update_available) {
+            update_item.set_text("Updating…");
+            match controller.install_update_and_relaunch() {
+                Ok(()) => {
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
+                Err(err) => {
+                    was_running = controller.is_running();
+                    sync_ui(was_running, &tray, &icons, &status_item, &toggle_item);
+                    show_error(&err, &tray, &status_item);
+                    update_item.set_text(format!("Update Available (v{ver})"));
+                    #[cfg(target_os = "windows")]
+                    update_notice::show_failed(err);
                 }
             }
         }

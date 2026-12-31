@@ -30,3 +30,12 @@ pub fn show_if_updated() {
         )
     });
 }
+
+pub fn show_failed(err: String) {
+    thread::spawn(move || {
+        dialog::show(
+            &format!("ViaDNS could not be updated. You can try again from the tray menu.\n\n{err}"),
+            MB_OK,
+        )
+    });
+}
