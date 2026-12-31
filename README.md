@@ -147,6 +147,9 @@ Any app that follows the system proxy settings, such as Chrome, Safari, Edge, an
 **A site is still blocked. Why?**
 ViaDNS gets past DNS and SNI (DPI) blocks. If your ISP blocks the site's IP address itself, you need a VPN.
 
+**Another program already uses port 8080. Is that a problem?**
+No. ViaDNS moves to a free port and tells the system about it.
+
 **An app says it is offline after I quit ViaDNS.**
 Restart that app. Some apps keep using the old proxy setting until they are reopened.
 

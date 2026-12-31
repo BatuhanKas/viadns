@@ -15,7 +15,7 @@ use tokio::time::timeout;
 use crate::cache::DnsCache;
 use crate::diagnostics::{build_dns_query, extract_first_ipv4};
 use crate::dpi::DomainMatcher;
-use crate::proxy::ProxyServer;
+use crate::proxy::{self, ProxyServer};
 use crate::upstream::DohPool;
 
 const DNS_TIMEOUT: Duration = Duration::from_secs(3);
@@ -185,15 +185,15 @@ async fn open_at(host: &str, ip: Ipv4Addr) -> Result<Outcome> {
 
 /// Runs the real proxy on a free port, so the result matches what apps get.
 async fn open_through_viadns(host: &str, pool: Arc<DohPool>, chunk_size: usize) -> Result<Outcome> {
-    let proxy = ProxyServer::bind(
-        SocketAddr::from(([127, 0, 0, 1], 0)),
+    let listener = proxy::listen(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    let proxy = ProxyServer::new(
+        listener,
         pool,
         Arc::new(DnsCache::new(16, Duration::ZERO, DNS_TIMEOUT)),
         Arc::new(DomainMatcher::new(true, Vec::new())),
         chunk_size,
-    )
-    .await?;
-    let address = format!("http://{}", proxy.local_addr()?);
+    );
     let client = client().proxy(Proxy::all(address)?).build()?;
     tokio::select! {
         outcome = open(host, client) => Ok(outcome),

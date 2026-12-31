@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::io;
+use std::iter;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +12,7 @@ use hickory_proto::rr::{Name, RData, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use crate::cache::DnsCache;
 use crate::dpi::{split_tls_record, write_fragmented, DomainMatcher};
@@ -25,6 +25,10 @@ const FIRST_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(3);
 const RETRY_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REMEMBERED_HOSTS: usize = 4096;
 const TLS_RECORD_HANDSHAKE: u8 = 0x16;
+const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+/// Tried in this order, so that viadns usually gets the same port again and apps that remember
+/// the proxy address keep working.
+const FALLBACK_PORTS: [u16; 4] = [18080, 28080, 38080, 48080];
 /// The answer to anything that is not a proxy request. Also how viadns recognizes itself.
 pub const METHOD_NOT_ALLOWED: &[u8] =
     b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n";
@@ -54,6 +58,36 @@ impl SplitIntolerantHosts {
     }
 }
 
+pub async fn listen(addr: SocketAddr) -> Result<TcpListener> {
+    TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("cannot listen for proxy connections on {addr}"))
+}
+
+/// Like `listen`, but moves to another port if a different program uses the wanted one.
+pub async fn listen_on_free_port(wanted: SocketAddr) -> Result<TcpListener> {
+    for port in iter::once(wanted.port()).chain(FALLBACK_PORTS) {
+        let addr = SocketAddr::new(wanted.ip(), port);
+        if is_taken(addr).await {
+            continue;
+        }
+        if let Ok(listener) = listen(addr).await {
+            return Ok(listener);
+        }
+    }
+    // Port 0 lets the system pick any free port.
+    listen(SocketAddr::new(wanted.ip(), 0)).await
+}
+
+/// Binding alone is not enough: next to a program that listens on all addresses it can succeed
+/// and take that program's local connections away.
+async fn is_taken(addr: SocketAddr) -> bool {
+    matches!(
+        timeout(PORT_PROBE_TIMEOUT, TcpStream::connect(addr)).await,
+        Ok(Ok(_))
+    )
+}
+
 pub struct ProxyServer {
     listener: TcpListener,
     pool: Arc<DohPool>,
@@ -64,30 +98,21 @@ pub struct ProxyServer {
 }
 
 impl ProxyServer {
-    pub async fn bind(
-        listen_addr: SocketAddr,
+    pub fn new(
+        listener: TcpListener,
         pool: Arc<DohPool>,
         cache: Arc<DnsCache>,
         matcher: Arc<DomainMatcher>,
         chunk_size: usize,
-    ) -> Result<Self> {
-        let listener = TcpListener::bind(listen_addr)
-            .await
-            .with_context(|| format!("cannot listen for proxy connections on {listen_addr}"))?;
-        info!(addr = %listen_addr, chunk_size, "viadns DPI proxy listening");
-
-        Ok(Self {
+    ) -> Self {
+        Self {
             listener,
             pool,
             cache,
             matcher,
             chunk_size,
             relay_only: Arc::default(),
-        })
-    }
-
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.listener.local_addr()
+        }
     }
 
     /// Once set, new connections are passed through as if there were no proxy.
@@ -521,6 +546,23 @@ mod tests {
             .await
             .unwrap();
         response
+    }
+
+    #[tokio::test]
+    async fn moves_to_another_port_when_the_wanted_one_is_taken() {
+        let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let wanted = free.local_addr().unwrap();
+        drop(free);
+        let listener = listen_on_free_port(wanted).await.unwrap();
+        assert_eq!(listener.local_addr().unwrap(), wanted);
+        drop(listener);
+
+        // Listening on all addresses, as development servers often do.
+        let _other = TcpListener::bind(("0.0.0.0", wanted.port())).await.unwrap();
+        let listener = listen_on_free_port(wanted).await.unwrap();
+        let moved = listener.local_addr().unwrap();
+        assert_eq!(moved.ip(), wanted.ip());
+        assert_ne!(moved.port(), wanted.port());
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod site_check;
 mod updater;
 mod upstream;
 
+use std::future;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::atomic::Ordering;
@@ -20,7 +21,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::cache::DnsCache;
@@ -204,40 +205,60 @@ async fn main() -> Result<()> {
 
     let pool = Arc::new(DohPool::new(cfg.upstreams.clone(), cfg.timeout)?);
     let cache = Arc::new(DnsCache::new(cfg.cache_capacity, cfg.min_ttl, cfg.max_ttl));
+    let protects_system = cli.system_proxy && cfg.proxy.is_some();
     let dns_server =
-        DnsServer::bind(cfg.listen_addr, Arc::clone(&pool), Arc::clone(&cache)).await?;
+        match DnsServer::bind(cfg.listen_addr, Arc::clone(&pool), Arc::clone(&cache)).await {
+            Ok(server) => Some(server),
+            // Apps only use the proxy, which resolves names itself.
+            Err(err) if protects_system => {
+                warn!(error = %format!("{err:#}"), "continuing without the local DNS server");
+                None
+            }
+            Err(err) => return Err(err),
+        };
 
     let mut proxy_guard = None;
-    let proxy_server = match cfg.proxy {
+    let proxy_task = match cfg.proxy {
         Some(proxy_cfg) => {
+            // The port can only move when viadns tells the system about it.
+            let listener = if cli.system_proxy {
+                proxy::listen_on_free_port(proxy_cfg.listen_addr).await?
+            } else {
+                proxy::listen(proxy_cfg.listen_addr).await?
+            };
+            let addr = listener.local_addr()?;
+            info!(%addr, chunk_size = proxy_cfg.chunk_size, "viadns DPI proxy listening");
             let matcher = DomainMatcher::new(proxy_cfg.bypass_all, proxy_cfg.bypass_domains);
-            let server = ProxyServer::bind(
-                proxy_cfg.listen_addr,
+            let server = ProxyServer::new(
+                listener,
                 pool,
                 cache,
                 Arc::new(matcher),
                 proxy_cfg.chunk_size,
-            )
-            .await?;
-            // Only after both ports are bound: a second instance that cannot listen must not
-            // touch the system proxy the first one is using.
+            );
+            let relay_only = server.relay_only_switch();
+            // Already answering when the system learns the address, and when a repair running at
+            // the same time asks whether viadns is there.
+            let task = tokio::spawn(server.run());
             if cli.system_proxy {
                 let target = platform::resolve_target(cli.service.as_deref())?;
-                let host = proxy_cfg.listen_addr.ip().to_string();
-                let port = proxy_cfg.listen_addr.port();
-                proxy_guard = Some(ProxyGuard::enable(&target, &host, port)?);
+                proxy_guard = Some(ProxyGuard::enable(
+                    &target,
+                    &addr.ip().to_string(),
+                    addr.port(),
+                )?);
             }
-            Some(server)
+            Some((task, relay_only))
         }
         None => None,
     };
 
-    let relay_only = proxy_server.as_ref().map(ProxyServer::relay_only_switch);
+    let relay_only = proxy_task.as_ref().map(|(_, switch)| Arc::clone(switch));
     let mut control = Control::new(cli.control_stdin);
     let lifecycle = async {
         let mut shutdown = pin!(wait_for_shutdown());
         let command = tokio::select! {
-            res = dns_server.run() => return res,
+            res = run_dns(dns_server) => return res,
             () = &mut shutdown => Command::Exit,
             command = control.next() => command,
         };
@@ -259,9 +280,9 @@ async fn main() -> Result<()> {
         Ok(())
     };
 
-    let result = if let Some(proxy_server) = proxy_server {
+    let result = if let Some((proxy_task, _)) = proxy_task {
         tokio::select! {
-            res = proxy_server.run() => res,
+            res = proxy_task => res?,
             res = lifecycle => res,
         }
     } else {
@@ -273,6 +294,13 @@ async fn main() -> Result<()> {
     }
 
     result
+}
+
+async fn run_dns(server: Option<DnsServer>) -> Result<()> {
+    match server {
+        Some(server) => server.run().await,
+        None => future::pending().await,
+    }
 }
 
 async fn wait_for_shutdown() {
