@@ -21,6 +21,8 @@ use crate::upstream::DohPool;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const NEXT_ADDRESS_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_ADDRESSES: usize = 4;
 const FIRST_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(3);
 const RETRY_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REMEMBERED_HOSTS: usize = 4096;
@@ -201,31 +203,18 @@ async fn handle_client(
         return Ok(());
     }
 
-    let ip = match resolve_host(&host, &pool, &cache).await {
-        Ok(ip) => ip,
+    let connected = match resolve_host(&host, &pool, &cache).await {
+        Ok(ips) => connect_to_any(&ips, port).await,
+        Err(err) => Err(err),
+    };
+    let mut upstream = match connected {
+        Ok(stream) => stream,
         Err(err) => {
-            debug!(%host, error = %err, "proxy DoH resolution failed");
+            debug!(%host, error = %err, "proxy connection failed");
             let _ = client
                 .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
                 .await;
             return Err(err);
-        }
-    };
-
-    let remote_addr = SocketAddr::new(ip, port);
-    let mut upstream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(remote_addr)).await {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(err)) => {
-            let _ = client
-                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
-                .await;
-            return Err(err.into());
-        }
-        Err(_) => {
-            let _ = client
-                .write_all(b"HTTP/1.1 504 Gateway Timeout\r\nConnection: close\r\n\r\n")
-                .await;
-            return Err(anyhow!("connect timeout to {remote_addr}"));
         }
     };
     let _ = upstream.set_nodelay(true);
@@ -423,28 +412,49 @@ fn parse_host_port(target: &str) -> Option<(String, u16)> {
     Some((host.to_string(), port))
 }
 
-async fn resolve_host(host: &str, pool: &DohPool, cache: &DnsCache) -> Result<IpAddr> {
+/// Tries the addresses of a site in order, as browsers do, because one of them may be down.
+async fn connect_to_any(ips: &[IpAddr], port: u16) -> Result<TcpStream> {
+    let ips = &ips[..ips.len().min(MAX_ADDRESSES)];
+    let mut last_err = anyhow!("no address to connect to");
+    for (index, &ip) in ips.iter().enumerate() {
+        let is_last = index + 1 == ips.len();
+        let limit = if is_last {
+            CONNECT_TIMEOUT
+        } else {
+            NEXT_ADDRESS_TIMEOUT
+        };
+        let addr = SocketAddr::new(ip, port);
+        match timeout(limit, TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(err)) => last_err = anyhow!("cannot connect to {addr}: {err}"),
+            Err(_) => last_err = anyhow!("connect timeout to {addr}"),
+        }
+    }
+    Err(last_err)
+}
+
+async fn resolve_host(host: &str, pool: &DohPool, cache: &DnsCache) -> Result<Vec<IpAddr>> {
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return Ok(ip);
+        return Ok(vec![ip]);
     }
 
     let name = Name::from_str(&format!("{}.", host.trim_end_matches('.')))?;
-    if let Some(ip) = query_record(&name, RecordType::A, pool, cache).await? {
-        return Ok(ip);
-    }
-    if let Some(ip) = query_record(&name, RecordType::AAAA, pool, cache).await? {
-        return Ok(ip);
+    for record_type in [RecordType::A, RecordType::AAAA] {
+        let ips = query_records(&name, record_type, pool, cache).await?;
+        if !ips.is_empty() {
+            return Ok(ips);
+        }
     }
 
     Err(anyhow!("no A or AAAA record found for {host}"))
 }
 
-async fn query_record(
+async fn query_records(
     name: &Name,
     record_type: RecordType,
     pool: &DohPool,
     cache: &DnsCache,
-) -> Result<Option<IpAddr>> {
+) -> Result<Vec<IpAddr>> {
     let mut query = Message::new();
     query.set_id(1);
     query.set_message_type(MessageType::Query);
@@ -462,15 +472,16 @@ async fn query_record(
     };
 
     let resp = Message::from_vec(&resp_bytes)?;
-    let ip = resp
+    let ips = resp
         .answers()
         .iter()
-        .find_map(|record| match record.data() {
+        .filter_map(|record| match record.data() {
             Some(RData::A(v4)) => Some(IpAddr::V4(v4.0)),
             Some(RData::AAAA(v6)) => Some(IpAddr::V6(v6.0)),
             _ => None,
-        });
-    Ok(ip)
+        })
+        .collect();
+    Ok(ips)
 }
 
 #[cfg(test)]
@@ -546,6 +557,21 @@ mod tests {
             .await
             .unwrap();
         response
+    }
+
+    #[tokio::test]
+    async fn connects_to_the_next_address_when_one_is_down() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Nothing listens on this port of the IPv6 loopback address.
+        let down = IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1]);
+
+        let stream = connect_to_any(&[down, addr.ip()], addr.port())
+            .await
+            .unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), addr);
+        assert!(connect_to_any(&[down], addr.port()).await.is_err());
+        assert!(connect_to_any(&[], addr.port()).await.is_err());
     }
 
     #[tokio::test]
