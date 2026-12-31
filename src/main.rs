@@ -8,6 +8,7 @@ mod proxy;
 mod recovery;
 mod server;
 mod service;
+mod site_check;
 mod updater;
 mod upstream;
 
@@ -114,6 +115,11 @@ enum Commands {
     },
     /// Run DoH, Discord DPI bypass, UDP/STUN, and system diagnostics
     Doctor,
+    /// Find out why a site does not open
+    Check {
+        /// Address of the site, such as example.com or a full URL
+        site: String,
+    },
     /// Benchmark DoH upstream latency (warm steady-state RTT)
     Bench {
         /// Domain to resolve during the benchmark
@@ -152,10 +158,16 @@ enum ServiceAction {
 async fn main() -> Result<()> {
     updater::cleanup_old_binaries();
 
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
-
     let cli = Cli::parse();
+
+    // The apps show the output of `check` as it is, so it must not contain log lines.
+    let default_level = match cli.command {
+        Some(Commands::Check { .. }) => "off",
+        _ => "info",
+    };
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let upstreams = if cli.upstream.is_empty() {
         Config::default_upstreams()
@@ -351,6 +363,7 @@ async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usi
             }
         },
         Commands::Doctor => diagnostics::run_doctor(upstreams, dpi_chunk_size).await,
+        Commands::Check { site } => site_check::run(&site, upstreams, dpi_chunk_size).await,
         Commands::Bench { domain, rounds } => {
             diagnostics::run_bench(upstreams, &domain, rounds).await
         }

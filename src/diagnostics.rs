@@ -278,7 +278,7 @@ async fn query_doh(client: &Client, url: &str, wire: &[u8]) -> Result<Vec<u8>> {
     Ok(resp.bytes().await?.to_vec())
 }
 
-fn extract_first_ipv4(wire: &[u8]) -> Option<std::net::Ipv4Addr> {
+pub fn extract_first_ipv4(wire: &[u8]) -> Option<std::net::Ipv4Addr> {
     let msg = Message::from_vec(wire).ok()?;
     msg.answers().iter().find_map(|r| match r.data() {
         Some(RData::A(v4)) => Some(v4.0),

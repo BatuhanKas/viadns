@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,6 +81,10 @@ impl ProxyServer {
             chunk_size,
             relay_only: Arc::default(),
         })
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
     }
 
     /// Once set, new connections are passed through as if there were no proxy.

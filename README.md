@@ -97,6 +97,7 @@ The apps cover everyday use. The `viadns` command line tool can do a bit more:
 | Command | What it does |
 |---|---|
 | `viadns --system-proxy` | Run without the app. `Ctrl+C` stops it and restores your proxy settings |
+| `viadns check example.com` | Find out why a site does not open |
 | `viadns doctor` | Check DNS, bypass, and Discord voice (UDP) |
 | `viadns bench` | Find your fastest DNS server |
 | `viadns update` | Install the latest release |
