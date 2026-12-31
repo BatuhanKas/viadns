@@ -26,6 +26,9 @@ use crate::icon::TrayIcons;
 #[cfg(target_os = "windows")]
 const CHECK_SITE_LABEL: &str = "Check Copied Site";
 
+const RESTART_DELAY: Duration = Duration::from_secs(2);
+const MIN_RESTART_INTERVAL: Duration = Duration::from_secs(60);
+
 fn main() {
     // Started once at login by viadns itself after a shutdown it could not clean up.
     #[cfg(target_os = "windows")]
@@ -97,6 +100,8 @@ fn main() {
     let event_loop = EventLoop::new();
     let mut was_running = false;
     let mut last_poll = Instant::now();
+    let mut restart_at: Option<Instant> = None;
+    let mut last_restart: Option<Instant> = None;
     let mut update_rx = Some(controller.spawn_update_check(true));
     let mut update_requested = false;
     let mut update_available: Option<String> = None;
@@ -119,6 +124,10 @@ fn main() {
     let quit_id = quit_item.id().clone();
 
     event_loop.run(move |event, _, control_flow| {
+        // Closing the loop still delivers a few events, after viadns was already shut down.
+        if matches!(control_flow, ControlFlow::ExitWithCode(_)) {
+            return;
+        }
         let mut install_update = false;
 
         #[cfg(target_os = "linux")]
@@ -141,6 +150,7 @@ fn main() {
         }
 
         while let Ok(menu_event) = menu_rx.try_recv() {
+            restart_at = None;
             #[cfg(target_os = "windows")]
             if menu_event.id == *check_item.id() {
                 check_item.set_enabled(false);
@@ -298,13 +308,35 @@ fn main() {
                 was_running = running;
                 sync_ui(running, &tray, &icons, &status_item, &toggle_item);
                 if !running {
+                    let reason = controller.exit_reason();
                     controller.recover();
-                    show_error(
-                        "Stopped unexpectedly, another ViaDNS may be running",
-                        &tray,
-                        &status_item,
-                    );
+                    // Restart once on its own, but do not loop if viadns keeps dying.
+                    if last_restart.is_none_or(|at| at.elapsed() >= MIN_RESTART_INTERVAL) {
+                        restart_at = Some(Instant::now() + RESTART_DELAY);
+                        status_item.set_text("viadns — Restarting…");
+                    } else {
+                        show_error(
+                            &format!("Stopped unexpectedly: {reason}"),
+                            &tray,
+                            &status_item,
+                        );
+                        #[cfg(target_os = "windows")]
+                        prompts::notify(format!(
+                            "ViaDNS stopped unexpectedly.\n\nReason: {reason}"
+                        ));
+                    }
                 }
+            }
+        }
+
+        if restart_at.is_some_and(|at| Instant::now() >= at) {
+            restart_at = None;
+            last_restart = Some(Instant::now());
+            let result = controller.start();
+            was_running = controller.is_running();
+            sync_ui(was_running, &tray, &icons, &status_item, &toggle_item);
+            if let Err(err) = result {
+                show_error(&err, &tray, &status_item);
             }
         }
 

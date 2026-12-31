@@ -79,7 +79,7 @@ impl DaemonController {
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(fs::File::create(error_log_path()).map_or_else(|_| Stdio::null(), Stdio::from));
 
         let child = cmd
             .spawn()
@@ -87,6 +87,11 @@ impl DaemonController {
         self.child = Some(child);
         self.protecting = true;
         Ok(())
+    }
+
+    /// Why the last viadns process ended on its own.
+    pub fn exit_reason(&self) -> String {
+        summarize_error(&fs::read_to_string(error_log_path()).unwrap_or_default())
     }
 
     /// Turns protection off. viadns keeps relaying for apps that still use the proxy address.
@@ -384,6 +389,10 @@ impl Drop for DaemonController {
     }
 }
 
+fn error_log_path() -> PathBuf {
+    env::temp_dir().join("viadns-error.log")
+}
+
 #[cfg(target_os = "linux")]
 fn autostart_entry_path() -> Option<PathBuf> {
     let config = env::var_os("XDG_CONFIG_HOME")
@@ -416,6 +425,20 @@ fn parse_update_check(stdout: &str) -> UpdateCheck {
         }
         Some(_) => UpdateCheck::UpToDate,
         None => UpdateCheck::Failed,
+    }
+}
+
+/// Turns the error report of viadns into a single line.
+fn summarize_error(report: &str) -> String {
+    let lines: Vec<&str> = report
+        .lines()
+        .map(|line| line.trim().trim_start_matches("Error: "))
+        .filter(|line| !line.is_empty() && *line != "Caused by:")
+        .collect();
+    if lines.is_empty() {
+        "no error was reported".to_string()
+    } else {
+        lines.join(": ")
     }
 }
 
@@ -518,6 +541,16 @@ mod tests {
             UpdateCheck::UpToDate
         );
         assert_eq!(parse_update_check(""), UpdateCheck::Failed);
+    }
+
+    #[test]
+    fn summarizes_error_reports() {
+        let report = "Error: cannot listen on 127.0.0.1:8080\n\nCaused by:\n    Address in use\n";
+        assert_eq!(
+            summarize_error(report),
+            "cannot listen on 127.0.0.1:8080: Address in use"
+        );
+        assert_eq!(summarize_error("\n"), "no error was reported");
     }
 
     #[cfg(unix)]
