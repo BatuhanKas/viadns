@@ -1,3 +1,8 @@
+use std::env;
+use std::io::{self, Write};
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::ptr;
 use std::slice;
 
@@ -34,4 +39,25 @@ unsafe fn read_open_clipboard() -> Option<String> {
     let text = String::from_utf16_lossy(text);
     GlobalUnlock(handle);
     Some(text)
+}
+
+/// Uses the `clip` program of Windows, because writing directly needs a window as the owner.
+pub fn write_text(text: &str) -> io::Result<()> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const BYTE_ORDER_MARK: u16 = 0xFEFF;
+
+    let root = env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let mut child = Command::new(PathBuf::from(root).join(r"System32\clip.exe"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let bytes: Vec<u8> = std::iter::once(BYTE_ORDER_MARK)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(&bytes)?;
+    }
+    child.wait()?;
+    Ok(())
 }

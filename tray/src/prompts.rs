@@ -2,7 +2,8 @@ use std::sync::mpsc::{channel, Receiver};
 use std::thread;
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IDOK, IDYES, MB_OK, MB_OKCANCEL, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE,
+    IDNO, IDOK, IDYES, MB_OK, MB_OKCANCEL, MB_YESNO, MB_YESNOCANCEL, MESSAGEBOX_RESULT,
+    MESSAGEBOX_STYLE,
 };
 
 use crate::dialog;
@@ -13,7 +14,7 @@ pub fn ask_quit() -> Receiver<bool> {
         "Quit ViaDNS?\n\nApps opened while ViaDNS was on may need to be reopened to get back online."
             .to_string(),
         MB_OKCANCEL,
-        IDOK,
+        |choice| choice == IDOK,
     )
 }
 
@@ -26,7 +27,30 @@ pub fn ask_update(version: &str) -> Receiver<bool> {
             env!("CARGO_PKG_VERSION")
         ),
         MB_YESNO,
-        IDYES,
+        |choice| choice == IDYES,
+    )
+}
+
+pub enum ReportChoice {
+    OpenPage,
+    Copy,
+    Cancel,
+}
+
+/// Shows everything the report contains before any of it leaves the computer.
+pub fn ask_report(report: &str) -> Receiver<ReportChoice> {
+    ask(
+        format!(
+            "Report a problem\n\nThe report contains only this:\n\n{report}\n\n\
+             Yes: open it on GitHub. You can add to it there and decide whether to send it.\n\
+             No: copy it, so you can send it to someone yourself."
+        ),
+        MB_YESNOCANCEL,
+        |choice| match choice {
+            IDYES => ReportChoice::OpenPage,
+            IDNO => ReportChoice::Copy,
+            _ => ReportChoice::Cancel,
+        },
     )
 }
 
@@ -36,10 +60,14 @@ pub fn notify(text: impl Into<String>) {
     thread::spawn(move || dialog::show(&text, MB_OK));
 }
 
-fn ask(text: String, buttons: MESSAGEBOX_STYLE, accept: MESSAGEBOX_RESULT) -> Receiver<bool> {
+fn ask<T: Send + 'static>(
+    text: String,
+    buttons: MESSAGEBOX_STYLE,
+    interpret: fn(MESSAGEBOX_RESULT) -> T,
+) -> Receiver<T> {
     let (answer, receiver) = channel();
     thread::spawn(move || {
-        let _ = answer.send(dialog::show(&text, buttons) == accept);
+        let _ = answer.send(interpret(dialog::show(&text, buttons)));
     });
     receiver
 }

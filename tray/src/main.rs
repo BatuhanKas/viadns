@@ -5,6 +5,7 @@ mod clipboard;
 mod daemon;
 #[cfg(target_os = "windows")]
 mod dialog;
+mod excluded_menu;
 mod icon;
 #[cfg(target_os = "windows")]
 mod prompts;
@@ -21,10 +22,19 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuIt
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
 use crate::daemon::{DaemonController, UpdateCheck};
+use crate::excluded_menu::ExcludedMenu;
 use crate::icon::TrayIcons;
 
 #[cfg(target_os = "windows")]
 const CHECK_SITE_LABEL: &str = "Check Copied Site";
+
+/// A report the user is still deciding about.
+#[cfg(target_os = "windows")]
+struct PendingReport {
+    answer: std::sync::mpsc::Receiver<prompts::ReportChoice>,
+    details: String,
+    report: String,
+}
 
 const RESTART_DELAY: Duration = Duration::from_secs(2);
 const MIN_RESTART_INTERVAL: Duration = Duration::from_secs(60);
@@ -68,6 +78,8 @@ fn main() {
     #[cfg(target_os = "windows")]
     let check_item = MenuItem::new(CHECK_SITE_LABEL, true, None);
     let doctor_item = MenuItem::new("Run Doctor", true, None);
+    let report_item = MenuItem::new("Report a Problem", true, None);
+    let mut excluded_menu = ExcludedMenu::new(&controller);
     let update_item = MenuItem::new("Check for Updates", true, None);
     let restore_item = MenuItem::new("Restore System Proxy", true, None);
     let quit_item = MenuItem::new("Quit", true, None);
@@ -77,12 +89,15 @@ fn main() {
         .expect("append sep");
     menu.append(&toggle_item).expect("append toggle");
     menu.append(&bypass_all_item).expect("append bypass");
+    menu.append(&excluded_menu.submenu)
+        .expect("append excluded");
     menu.append(&autostart_item).expect("append autostart");
     menu.append(&PredefinedMenuItem::separator())
         .expect("append sep");
     #[cfg(target_os = "windows")]
     menu.append(&check_item).expect("append check");
     menu.append(&doctor_item).expect("append doctor");
+    menu.append(&report_item).expect("append report");
     menu.append(&update_item).expect("append update");
     menu.append(&restore_item).expect("append restore");
     menu.append(&PredefinedMenuItem::separator())
@@ -109,6 +124,12 @@ fn main() {
     let mut quit_answer: Option<std::sync::mpsc::Receiver<bool>> = None;
     #[cfg(target_os = "windows")]
     let mut update_answer: Option<std::sync::mpsc::Receiver<bool>> = None;
+    // Go into a problem report.
+    let mut last_error: Option<String> = None;
+    #[cfg(target_os = "windows")]
+    let mut last_site_check: Option<String> = None;
+    #[cfg(target_os = "windows")]
+    let mut report_answer: Option<PendingReport> = None;
     #[cfg(target_os = "windows")]
     let mut site_result: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
     // Asked once per version, so choosing No stays quiet until ViaDNS is opened again.
@@ -151,6 +172,54 @@ fn main() {
 
         while let Ok(menu_event) = menu_rx.try_recv() {
             restart_at = None;
+            if let Some(site) = excluded_menu.site(&menu_event.id) {
+                let _ = controller.change_excluded_site("remove", site);
+                excluded_menu.refresh(&controller);
+                continue;
+            }
+            #[cfg(target_os = "windows")]
+            if menu_event.id == *excluded_menu.add_item.id() {
+                let copied = clipboard::read_text().unwrap_or_default();
+                match controller.change_excluded_site("add", copied.trim()) {
+                    Ok(site) => prompts::notify(format!(
+                        "ViaDNS now leaves {site} alone.\n\nReload the site to apply this. \
+                         To undo it, choose Remove {site} in the same menu."
+                    )),
+                    Err(_) => prompts::notify(
+                        "Copy the address of the site first, then choose Exclude Copied Site again.",
+                    ),
+                }
+                excluded_menu.refresh(&controller);
+                continue;
+            }
+            if menu_event.id == *report_item.id() {
+                let details = last_error
+                    .as_ref()
+                    .map(|err| format!("Last error: {err}"))
+                    .unwrap_or_default();
+                #[cfg(target_os = "windows")]
+                {
+                    let details = match &last_site_check {
+                        Some(check) => format!("{details}\n\nLast site check: {check}"),
+                        None => details,
+                    };
+                    match controller.report_problem(&details, false) {
+                        Ok(report) => {
+                            report_answer = Some(PendingReport {
+                                answer: prompts::ask_report(&report),
+                                details,
+                                report,
+                            });
+                        }
+                        Err(err) => prompts::notify(err),
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                if let Err(err) = controller.report_problem(&details, true) {
+                    show_error(&err, &tray, &status_item);
+                }
+                continue;
+            }
             #[cfg(target_os = "windows")]
             if menu_event.id == *check_item.id() {
                 check_item.set_enabled(false);
@@ -233,6 +302,9 @@ fn main() {
             site_result = None;
             check_item.set_text(CHECK_SITE_LABEL);
             check_item.set_enabled(true);
+            if result.is_some() {
+                last_site_check.clone_from(&result);
+            }
             prompts::notify(result.unwrap_or_else(|| {
                 "Copy the address of the site first, then choose Check Copied Site again."
                     .to_string()
@@ -276,6 +348,26 @@ fn main() {
         }
 
         #[cfg(target_os = "windows")]
+        if let Some(pending) = report_answer.take() {
+            match pending.answer.try_recv() {
+                Ok(prompts::ReportChoice::OpenPage) => {
+                    if let Err(err) = controller.report_problem(&pending.details, true) {
+                        prompts::notify(err);
+                    }
+                }
+                Ok(prompts::ReportChoice::Copy) => {
+                    prompts::notify(match clipboard::write_text(&pending.report) {
+                        Ok(()) => "The report was copied. Paste it wherever you want to send it."
+                            .to_string(),
+                        Err(err) => format!("The report could not be copied: {err}"),
+                    });
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => report_answer = Some(pending),
+                Ok(prompts::ReportChoice::Cancel) | Err(_) => {}
+            }
+        }
+
+        #[cfg(target_os = "windows")]
         if let Some(Ok(accepted)) = update_answer.as_ref().map(|answer| answer.try_recv()) {
             update_answer = None;
             install_update |= accepted;
@@ -309,6 +401,7 @@ fn main() {
                 sync_ui(running, &tray, &icons, &status_item, &toggle_item);
                 if !running {
                     let reason = controller.exit_reason();
+                    last_error = Some(format!("viadns stopped unexpectedly: {reason}"));
                     controller.recover();
                     // Restart once on its own, but do not loop if viadns keeps dying.
                     if last_restart.is_none_or(|at| at.elapsed() >= MIN_RESTART_INTERVAL) {

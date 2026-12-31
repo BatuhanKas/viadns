@@ -263,6 +263,39 @@ impl DaemonController {
         }
     }
 
+    pub fn excluded_sites(&self) -> Vec<String> {
+        self.run_command(&["exclude", "list"])
+            .map(|sites| sites.lines().map(ToOwned::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    /// `action` is `add` or `remove`. Returns the site as viadns understood it.
+    pub fn change_excluded_site(&self, action: &str, site: &str) -> Result<String, String> {
+        self.run_command(&["exclude", action, "--", site])
+    }
+
+    /// Returns the text of the report. `open` also opens it as a prefilled GitHub issue.
+    pub fn report_problem(&self, details: &str, open: bool) -> Result<String, String> {
+        let mut args = vec!["report", "--details", details];
+        if open {
+            args.push("--open");
+        }
+        self.run_command(&args)
+    }
+
+    fn run_command(&self, args: &[&str]) -> Result<String, String> {
+        let output = hidden_command(&self.binary)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("failed to run viadns: {e}"))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        } else {
+            Err(summarize_error(&String::from_utf8_lossy(&output.stderr)))
+        }
+    }
+
     /// `wait_for_network` keeps retrying, because at login the network is often not up yet.
     pub fn spawn_update_check(
         &self,
