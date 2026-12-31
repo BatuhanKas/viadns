@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -49,6 +49,12 @@ impl ProxyGuard {
         let store = Store::open()?;
         let _lock = store.lock()?;
 
+        if let Some(record) = store.load() {
+            let is_own = record.host == host && record.port == port;
+            if !is_own && recovery::is_viadns(&record.host, record.port) {
+                return Err(anyhow!("another ViaDNS is already running"));
+            }
+        }
         // Can fail for good, for example when the recorded network adapter was removed.
         if let Err(err) = recovery::repair(&store, Some((host, port))) {
             warn!(error = %err, "failed to repair the system proxy from the last run");

@@ -25,6 +25,9 @@ const FIRST_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(3);
 const RETRY_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REMEMBERED_HOSTS: usize = 4096;
 const TLS_RECORD_HANDSHAKE: u8 = 0x16;
+/// The answer to anything that is not a proxy request. Also how viadns recognizes itself.
+pub const METHOD_NOT_ALLOWED: &[u8] =
+    b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n";
 const CONNECT_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
 /// Hosts whose servers reject a ClientHello split across TLS records.
@@ -155,9 +158,7 @@ async fn handle_client(
     let target = parts.next().unwrap_or_default();
 
     if method != "CONNECT" {
-        let _ = client
-            .write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n")
-            .await;
+        let _ = client.write_all(METHOD_NOT_ALLOWED).await;
         return Ok(());
     }
 

@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use crate::platform::{self, ProxyState};
+use crate::proxy::METHOD_NOT_ALLOWED;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Written before the system proxy is changed and deleted once it is restored.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,7 +90,7 @@ pub fn repair(store: &Store, own: Option<(&str, u16)>) -> Result<()> {
     let current = platform::get_https_proxy(&record.target)?;
     if current.points_to(&record.host, record.port) {
         let endpoint = (record.host.as_str(), record.port);
-        if own != Some(endpoint) && is_listening(&record.host, record.port) {
+        if own != Some(endpoint) && is_viadns(&record.host, record.port) {
             return Ok(());
         }
         platform::apply_https_proxy(&record.target, &record.previous)?;
@@ -106,9 +110,25 @@ pub fn finish(change: impl FnOnce() -> Result<()>) -> Result<()> {
     store?.clear()
 }
 
-fn is_listening(host: &str, port: u16) -> bool {
+/// Asks whatever listens there instead of only connecting, because another program may have taken
+/// the port of a viadns that died. Every version gives the same answer to an unknown method.
+pub fn is_viadns(host: &str, port: u16) -> bool {
     (host, port).to_socket_addrs().is_ok_and(|mut addrs| {
-        addrs.any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok())
+        addrs.any(|addr| {
+            let Ok(mut stream) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) else {
+                return false;
+            };
+            let mut reply = vec![0; METHOD_NOT_ALLOWED.len()];
+            let answer = stream
+                .set_read_timeout(Some(ANSWER_TIMEOUT))
+                .and_then(|()| stream.write_all(b"VIADNS / HTTP/1.1\r\n\r\n"))
+                .and_then(|()| stream.read_exact(&mut reply));
+            match answer {
+                Ok(()) => reply == METHOD_NOT_ALLOWED,
+                // Probably a busy viadns. Taking it for dead would turn its protection off.
+                Err(err) => matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+            }
+        })
     })
 }
 
@@ -240,11 +260,27 @@ mod tests {
     }
 
     #[test]
-    fn detects_whether_a_proxy_is_listening() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert!(is_listening("127.0.0.1", port));
-        drop(listener);
-        assert!(!is_listening("127.0.0.1", port));
+    fn recognizes_viadns_among_other_programs() {
+        let serve = |reply: &'static [u8]| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 64]);
+                stream.write_all(reply).unwrap();
+            });
+            port
+        };
+        assert!(is_viadns("127.0.0.1", serve(METHOD_NOT_ALLOWED)));
+        assert!(!is_viadns(
+            "127.0.0.1",
+            serve(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+        ));
+        assert!(!is_viadns("127.0.0.1", serve(b"")));
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        assert!(!is_viadns("127.0.0.1", port));
     }
 }
