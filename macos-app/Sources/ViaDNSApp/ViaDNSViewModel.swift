@@ -42,8 +42,17 @@ final class ViaDNSViewModel: ObservableObject {
         if binaryPath.isEmpty {
             binaryPath = Self.detectDefaultBinaryPath()
         }
+        recoverSystemProxy()
         refreshServiceStatus()
         checkForUpdates(silent: true)
+    }
+
+    /// Undoes a system proxy left behind by a viadns that died. Does nothing while one is running.
+    private func recoverSystemProxy() {
+        guard let binary = resolvedBinaryURL else { return }
+        Task.detached {
+            _ = Self.executeSync(binary: binary, args: ["recover"])
+        }
     }
 
     var resolvedBinaryURL: URL? {
@@ -133,6 +142,7 @@ final class ViaDNSViewModel: ObservableObject {
                 self.isRunning = false
                 if code != 0 && code != 15 && code != 2 {
                     self.lastError = "viadns exited with code \(code)."
+                    self.recoverSystemProxy()
                 }
                 self.appendLogs(["[app] viadns exited (code \(code))"])
                 let next = self.afterDaemonExit
