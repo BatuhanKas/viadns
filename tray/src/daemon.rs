@@ -107,6 +107,16 @@ impl DaemonController {
         let _ = child.wait();
     }
 
+    /// Undoes a system proxy left behind by a viadns that died. Does nothing while one is running.
+    pub fn recover(&self) {
+        let _ = hidden_command(&self.binary)
+            .arg("recover")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
     pub fn restore_proxy(&self) -> Result<(), String> {
         let status = hidden_command(&self.binary)
             .arg("proxy-off")

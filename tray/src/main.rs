@@ -22,6 +22,15 @@ use crate::daemon::DaemonController;
 use crate::icon::TrayIcons;
 
 fn main() {
+    // Started once at login by viadns itself after a shutdown it could not clean up.
+    #[cfg(target_os = "windows")]
+    if std::env::args().any(|a| a == "--recover") {
+        if let Ok(controller) = DaemonController::new() {
+            controller.recover();
+        }
+        return;
+    }
+
     #[cfg(target_os = "windows")]
     if !single_instance::acquire() {
         return;
@@ -106,6 +115,7 @@ fn main() {
         }
 
         if let tao::event::Event::NewEvents(StartCause::Init) = event {
+            controller.recover();
             let result = if autostart {
                 controller.start()
             } else {
@@ -236,6 +246,7 @@ fn main() {
                 was_running = running;
                 sync_ui(running, &tray, &icons, &status_item, &toggle_item);
                 if !running {
+                    controller.recover();
                     show_error(
                         "Stopped unexpectedly, another ViaDNS may be running",
                         &tray,
