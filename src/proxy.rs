@@ -90,12 +90,20 @@ async fn is_taken(addr: SocketAddr) -> bool {
     )
 }
 
+#[derive(Clone, Copy)]
+struct Options {
+    chunk_size: usize,
+    relay_only: bool,
+    is_excluded: fn(&str) -> bool,
+}
+
 pub struct ProxyServer {
     listener: TcpListener,
     pool: Arc<DohPool>,
     cache: Arc<DnsCache>,
     matcher: Arc<DomainMatcher>,
     chunk_size: usize,
+    is_excluded: fn(&str) -> bool,
     relay_only: Arc<AtomicBool>,
 }
 
@@ -106,6 +114,7 @@ impl ProxyServer {
         cache: Arc<DnsCache>,
         matcher: Arc<DomainMatcher>,
         chunk_size: usize,
+        is_excluded: fn(&str) -> bool,
     ) -> Self {
         Self {
             listener,
@@ -113,6 +122,7 @@ impl ProxyServer {
             cache,
             matcher,
             chunk_size,
+            is_excluded,
             relay_only: Arc::default(),
         }
     }
@@ -132,19 +142,15 @@ impl ProxyServer {
                     let cache = Arc::clone(&self.cache);
                     let matcher = Arc::clone(&self.matcher);
                     let intolerant_hosts = Arc::clone(&intolerant_hosts);
-                    let chunk_size = self.chunk_size;
-                    let relay_only = self.relay_only.load(Ordering::Relaxed);
+                    let options = Options {
+                        chunk_size: self.chunk_size,
+                        relay_only: self.relay_only.load(Ordering::Relaxed),
+                        is_excluded: self.is_excluded,
+                    };
                     tokio::spawn(async move {
-                        if let Err(err) = handle_client(
-                            stream,
-                            pool,
-                            cache,
-                            matcher,
-                            intolerant_hosts,
-                            chunk_size,
-                            relay_only,
-                        )
-                        .await
+                        if let Err(err) =
+                            handle_client(stream, pool, cache, matcher, intolerant_hosts, options)
+                                .await
                         {
                             debug!(%peer, error = %err, "proxy connection ended");
                         }
@@ -164,8 +170,7 @@ async fn handle_client(
     cache: Arc<DnsCache>,
     matcher: Arc<DomainMatcher>,
     intolerant_hosts: Arc<SplitIntolerantHosts>,
-    chunk_size: usize,
-    relay_only: bool,
+    options: Options,
 ) -> Result<()> {
     let _ = client.set_nodelay(true);
 
@@ -196,7 +201,7 @@ async fn handle_client(
         return Ok(());
     };
 
-    if relay_only {
+    if options.relay_only || (options.is_excluded)(&host) {
         let mut upstream = connect_directly(&mut client, &host, port).await?;
         client.write_all(CONNECT_ESTABLISHED).await?;
         let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
@@ -233,9 +238,14 @@ async fn handle_client(
             Some(0) => return Ok(()),
             Some(n) => {
                 let response;
-                (upstream, response) =
-                    send_client_hello(upstream, &host, &first[..n], chunk_size, &intolerant_hosts)
-                        .await?;
+                (upstream, response) = send_client_hello(
+                    upstream,
+                    &host,
+                    &first[..n],
+                    options.chunk_size,
+                    &intolerant_hosts,
+                )
+                .await?;
                 client.write_all(&response).await?;
             }
             None => {}
@@ -625,7 +635,11 @@ mod tests {
         assert_eq!(target("http:///x"), None);
     }
 
-    async fn connect_through_proxy(target: &str, relay_only: bool) -> TcpStream {
+    async fn connect_through_proxy(
+        target: &str,
+        relay_only: bool,
+        is_excluded: fn(&str) -> bool,
+    ) -> TcpStream {
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut client = TcpStream::connect(proxy.local_addr().unwrap())
             .await
@@ -639,8 +653,11 @@ mod tests {
             Arc::new(cache),
             Arc::new(DomainMatcher::new(true, Vec::new())),
             Arc::default(),
-            3,
-            relay_only,
+            Options {
+                chunk_size: 3,
+                relay_only,
+                is_excluded,
+            },
         ));
         let request = format!("CONNECT {target} HTTP/1.1\r\n\r\n");
         client.write_all(request.as_bytes()).await.unwrap();
@@ -648,10 +665,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn relay_only_passes_hello_through_unsplit_and_without_doh() {
+    async fn relay_only_and_excluded_sites_pass_hello_through_unsplit_and_without_doh() {
+        passes_hello_through_untouched(true, |_| false).await;
+        passes_hello_through_untouched(false, |host| host == "localhost").await;
+    }
+
+    async fn passes_hello_through_untouched(relay_only: bool, is_excluded: fn(&str) -> bool) {
         let (addr, connections) = spawn_tls_peer(Peer::RejectsSplitHello).await;
         let target = format!("localhost:{}", addr.port());
-        let mut client = connect_through_proxy(&target, true).await;
+        let mut client = connect_through_proxy(&target, relay_only, is_excluded).await;
 
         let mut established = vec![0u8; CONNECT_ESTABLISHED.len()];
         client.read_exact(&mut established).await.unwrap();
@@ -674,7 +696,7 @@ mod tests {
             stream.write_all(b"220 ready").await.unwrap();
         });
 
-        let mut client = connect_through_proxy(&remote_addr.to_string(), false).await;
+        let mut client = connect_through_proxy(&remote_addr.to_string(), false, |_| false).await;
         let mut reply = String::new();
         timeout(Duration::from_secs(2), client.read_to_string(&mut reply))
             .await

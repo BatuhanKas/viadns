@@ -132,7 +132,7 @@ pub fn is_viadns(host: &str, port: u16) -> bool {
     })
 }
 
-fn state_dir() -> Option<PathBuf> {
+pub fn state_dir() -> Option<PathBuf> {
     let from_env = |name| env::var_os(name).map(PathBuf::from);
     if cfg!(target_os = "windows") {
         Some(from_env("LOCALAPPDATA")?.join("ViaDNS"))

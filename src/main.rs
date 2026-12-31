@@ -3,6 +3,7 @@ mod config;
 mod control;
 mod diagnostics;
 mod dpi;
+mod exclusions;
 mod platform;
 mod proxy;
 mod recovery;
@@ -121,6 +122,11 @@ enum Commands {
         /// Address of the site, such as example.com or a full URL
         site: String,
     },
+    /// Manage sites that viadns leaves alone
+    Exclude {
+        #[command(subcommand)]
+        action: ExcludeAction,
+    },
     /// Benchmark DoH upstream latency (warm steady-state RTT)
     Bench {
         /// Domain to resolve during the benchmark
@@ -139,6 +145,16 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         relaunch: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum ExcludeAction {
+    /// Leave a site and its subdomains alone
+    Add { site: String },
+    /// Use viadns for the site again
+    Remove { site: String },
+    /// Print the excluded sites
+    List,
 }
 
 #[derive(Debug, Subcommand)]
@@ -161,9 +177,9 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
-    // The apps show the output of `check` as it is, so it must not contain log lines.
+    // The apps show or read the output of these as it is, so it must not contain log lines.
     let default_level = match cli.command {
-        Some(Commands::Check { .. }) => "off",
+        Some(Commands::Check { .. } | Commands::Exclude { .. }) => "off",
         _ => "info",
     };
     let filter =
@@ -235,6 +251,7 @@ async fn main() -> Result<()> {
                 cache,
                 Arc::new(matcher),
                 proxy_cfg.chunk_size,
+                exclusions::contains,
             );
             let relay_only = server.relay_only_switch();
             // Already answering when the system learns the address, and when a repair running at
@@ -392,6 +409,18 @@ async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usi
         },
         Commands::Doctor => diagnostics::run_doctor(upstreams, dpi_chunk_size).await,
         Commands::Check { site } => site_check::run(&site, upstreams, dpi_chunk_size).await,
+        Commands::Exclude { action } => {
+            match action {
+                ExcludeAction::Add { site } => println!("{}", exclusions::add(&site)?),
+                ExcludeAction::Remove { site } => println!("{}", exclusions::remove(&site)?),
+                ExcludeAction::List => {
+                    for site in exclusions::list() {
+                        println!("{site}");
+                    }
+                }
+            }
+            Ok(())
+        }
         Commands::Bench { domain, rounds } => {
             diagnostics::run_bench(upstreams, &domain, rounds).await
         }

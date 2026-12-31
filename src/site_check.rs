@@ -15,6 +15,7 @@ use tokio::time::timeout;
 use crate::cache::DnsCache;
 use crate::diagnostics::{build_dns_query, extract_first_ipv4};
 use crate::dpi::DomainMatcher;
+use crate::exclusions;
 use crate::proxy::{self, ProxyServer};
 use crate::upstream::DohPool;
 
@@ -60,10 +61,13 @@ pub async fn run(input: &str, upstreams: &[String], chunk_size: usize) -> Result
         parse_host(input).ok_or_else(|| anyhow!("not a site address, use one like example.com"))?;
     let verdict = check(&host, upstreams, chunk_size).await?;
     println!("{}", describe(&host, &verdict));
+    if exclusions::contains(&host) {
+        println!("\nThis site is on your excluded list, so ViaDNS currently leaves it alone.");
+    }
     Ok(())
 }
 
-fn parse_host(input: &str) -> Option<String> {
+pub fn parse_host(input: &str) -> Option<String> {
     let input = input.trim();
     if input.contains(char::is_whitespace) {
         return None;
@@ -193,6 +197,7 @@ async fn open_through_viadns(host: &str, pool: Arc<DohPool>, chunk_size: usize) 
         Arc::new(DnsCache::new(16, Duration::ZERO, DNS_TIMEOUT)),
         Arc::new(DomainMatcher::new(true, Vec::new())),
         chunk_size,
+        |_| false,
     );
     let client = client().proxy(Proxy::all(address)?).build()?;
     tokio::select! {
