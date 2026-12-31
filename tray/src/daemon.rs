@@ -15,6 +15,12 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(target_os = "windows")]
 const TRAY_VALUE: &str = "viadns-tray";
 
+const UPDATE_CHECK_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+];
+
 pub struct DaemonController {
     binary: PathBuf,
     child: Option<Child>,
@@ -235,11 +241,22 @@ impl DaemonController {
         let (tx, rx) = std::sync::mpsc::channel();
         let binary = self.binary.clone();
         std::thread::spawn(move || {
-            let latest = hidden_command(&binary)
-                .args(["update", "--check"])
-                .output()
-                .ok()
-                .and_then(|out| parse_update_check(&String::from_utf8_lossy(&out.stdout)));
+            let check = || {
+                hidden_command(&binary)
+                    .args(["update", "--check"])
+                    .output()
+                    .ok()
+                    .filter(|out| out.status.success())
+            };
+            // The network is often not up yet when the tray starts at login.
+            let output = check().or_else(|| {
+                UPDATE_CHECK_RETRY_DELAYS.iter().find_map(|&delay| {
+                    std::thread::sleep(delay);
+                    check()
+                })
+            });
+            let latest =
+                output.and_then(|out| parse_update_check(&String::from_utf8_lossy(&out.stdout)));
             let _ = tx.send(latest);
         });
         rx
