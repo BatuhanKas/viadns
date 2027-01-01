@@ -24,6 +24,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 // Long enough for the proxy to give up on a split ClientHello and retry with an intact one.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_ERROR_CHARS: usize = 80;
+const BROWSER_HINT: &str =
+    "If it does not open in your browser, turn off any VPN there. A VPN app \
+    or extension keeps the browser from using ViaDNS.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -141,11 +144,13 @@ fn describe(host: &str, verdict: &Verdict) -> String {
         ),
         Verdict::DnsBlocked => format!(
             "{host} is blocked on this network, but opens with ViaDNS.\n\n\
-             The normal DNS lookup does not lead to the site. Keep ViaDNS on to use it."
+             The normal DNS lookup does not lead to the site. Keep ViaDNS on to use it.\n\n\
+             {BROWSER_HINT}"
         ),
         Verdict::ConnectionBlocked => format!(
             "{host} is blocked on this network, but opens with ViaDNS.\n\n\
-             The network cuts normal connections to the site. Keep ViaDNS on to use it."
+             The network cuts normal connections to the site. Keep ViaDNS on to use it.\n\n\
+             {BROWSER_HINT}"
         ),
         Verdict::OnlyWithoutViadns => format!(
             "{host} opens normally, but not through ViaDNS.\n\n\

@@ -152,6 +152,9 @@ Any app that follows the system proxy settings, such as Chrome, Safari, Edge, an
 **A site is still blocked. Why?**
 ViaDNS gets past DNS and SNI (DPI) blocks. It tries several ways and keeps the one that works with your provider, so the first attempt can take a few seconds. If your ISP blocks the site's IP address itself, you need a VPN.
 
+**Discord works, but blocked sites do not open in my browser. Why?**
+A VPN app or extension, or a proxy extension, keeps the browser from using ViaDNS. Turn it off and restart the browser.
+
 **Can I keep a site out of ViaDNS?**
 Yes. On Windows, copy its address and choose Excluded Sites → Exclude Copied Site. On macOS, add it in Settings. On Linux, use `viadns exclude add`. The site then connects as if ViaDNS were off.
 
