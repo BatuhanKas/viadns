@@ -2,11 +2,12 @@
 
 use std::env;
 use std::fs;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use reqwest::Url;
 
+use crate::browser;
 use crate::exclusions;
 use crate::platform;
 use crate::recovery::is_viadns;
@@ -20,7 +21,7 @@ pub fn run(details: &str, open: bool) -> Result<()> {
     let report = compose(&system_name(), &protection_status(), details);
     println!("{report}");
     if open {
-        open_in_browser(&issue_url(&report)?)?;
+        browser::open(&issue_url(&report)?)?;
     }
     Ok(())
 }
@@ -99,27 +100,6 @@ fn output_of(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     (output.status.success() && !text.is_empty()).then_some(text)
-}
-
-fn open_in_browser(url: &Url) -> Result<()> {
-    let mut command = if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else if cfg!(target_os = "windows") {
-        // Unlike `start`, this does not need the special characters of the URL to be escaped.
-        let mut command = Command::new("rundll32");
-        command.arg("url.dll,FileProtocolHandler");
-        command
-    } else {
-        Command::new("xdg-open")
-    };
-    command
-        .arg(url.as_str())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("cannot open the browser")?;
-    Ok(())
 }
 
 #[cfg(test)]

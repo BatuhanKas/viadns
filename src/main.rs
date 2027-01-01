@@ -1,3 +1,4 @@
+mod browser;
 mod cache;
 mod config;
 mod control;
@@ -11,6 +12,7 @@ mod report;
 mod server;
 mod service;
 mod site_check;
+mod star;
 mod updater;
 mod upstream;
 mod verify;
@@ -131,6 +133,12 @@ enum Commands {
         #[command(subcommand)]
         action: ExcludeAction,
     },
+    /// Open the GitHub page of viadns to give it a star
+    Star {
+        /// Count a successful start instead, and print `ask` once when it is time to ask
+        #[arg(long, hide = true, default_value_t = false)]
+        count_success: bool,
+    },
     /// Show details for a problem report
     Report {
         /// More text to include, such as an error message
@@ -196,6 +204,7 @@ async fn main() -> Result<()> {
             Commands::Check { .. }
             | Commands::Exclude { .. }
             | Commands::Report { .. }
+            | Commands::Star { .. }
             | Commands::Verify,
         ) => "off",
         _ => "info",
@@ -440,6 +449,13 @@ async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usi
             Ok(())
         }
         Commands::Verify => verify::run().await,
+        Commands::Star { count_success } => {
+            if count_success {
+                star::count_success()
+            } else {
+                star::open_page()
+            }
+        }
         Commands::Report { details, open } => report::run(&details, open),
         Commands::Bench { domain, rounds } => {
             diagnostics::run_bench(upstreams, &domain, rounds).await
