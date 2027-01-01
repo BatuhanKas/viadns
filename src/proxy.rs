@@ -10,7 +10,7 @@ use anyhow::{anyhow, Context, Result};
 use hickory_proto::op::{Message, MessageType, OpCode, Query};
 use hickory_proto::rr::{Name, RData, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{lookup_host, TcpListener, TcpStream};
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
@@ -24,7 +24,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const NEXT_ADDRESS_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ADDRESSES: usize = 4;
 const FIRST_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(3);
-const RETRY_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+const RETRY_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REMEMBERED_HOSTS: usize = 4096;
 const TLS_RECORD_HANDSHAKE: u8 = 0x16;
 const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
@@ -208,9 +208,16 @@ async fn handle_client(
         return Ok(());
     }
 
-    let connected = match resolve_host(&host, &pool, &cache).await {
-        Ok(ips) => connect_to_any(&ips, port).await,
-        Err(err) => Err(err),
+    let (ips, connected) = match resolve_host(&host, &pool, &cache).await {
+        Ok(ips) => {
+            let connected = connect_to_any(&ips, port).await;
+            (ips, connected)
+        }
+        Err(err) => (Vec::new(), Err(err)),
+    };
+    let connected = match connected {
+        Ok(stream) => Ok(stream),
+        Err(err) => connect_normally(&host, port, &ips).await.ok_or(err),
     };
     let mut upstream = match connected {
         Ok(stream) => stream,
@@ -237,15 +244,31 @@ async fn handle_client(
         match client_first {
             Some(0) => return Ok(()),
             Some(n) => {
-                let response;
-                (upstream, response) = send_client_hello(
+                let hello = &first[..n];
+                let sent = send_client_hello(
                     upstream,
                     &host,
-                    &first[..n],
+                    hello,
                     options.chunk_size,
                     &intolerant_hosts,
                 )
-                .await?;
+                .await;
+                let failed = match &sent {
+                    Ok((_, response)) => response
+                        .first()
+                        .is_some_and(|&kind| kind != TLS_RECORD_HANDSHAKE),
+                    Err(_) => true,
+                };
+                let normal = if failed {
+                    send_hello_normally(&host, port, &ips, hello).await
+                } else {
+                    None
+                };
+                let response;
+                (upstream, response) = match normal {
+                    Some(opened) => opened,
+                    None => sent?,
+                };
                 client.write_all(&response).await?;
             }
             None => {}
@@ -266,6 +289,37 @@ async fn relay_http_request(
     upstream.write_all(request).await?;
     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
     Ok(())
+}
+
+/// The last resort for sites viadns cannot open: the addresses an app without viadns would use,
+/// unless they were already tried. Covers names that only exist on the local network.
+async fn connect_normally(host: &str, port: u16, tried: &[IpAddr]) -> Option<TcpStream> {
+    let addrs = timeout(CONNECT_TIMEOUT, lookup_host((host, port)))
+        .await
+        .ok()?
+        .ok()?;
+    let ips: Vec<IpAddr> = addrs
+        .map(|addr| addr.ip())
+        .filter(|ip| !tried.contains(ip))
+        .collect();
+    let stream = connect_to_any(&ips, port).await.ok()?;
+    debug!(%host, "opened the normal way");
+    Some(stream)
+}
+
+async fn send_hello_normally(
+    host: &str,
+    port: u16,
+    tried: &[IpAddr],
+    hello: &[u8],
+) -> Option<(TcpStream, Vec<u8>)> {
+    split_tls_record(hello)?;
+    let mut upstream = connect_normally(host, port, tried).await?;
+    let _ = upstream.set_nodelay(true);
+    let response = exchange_hello(&mut upstream, hello, FIRST_SERVER_HELLO_TIMEOUT)
+        .await
+        .ok()?;
+    (response[0] == TLS_RECORD_HANDSHAKE).then_some((upstream, response))
 }
 
 /// Connects the way an app without a proxy would. Using the system resolver keeps LAN hostnames
@@ -567,6 +621,44 @@ mod tests {
             .await
             .unwrap();
         response
+    }
+
+    #[tokio::test]
+    async fn opens_sites_the_normal_way_when_doh_does_not_know_them() {
+        // DoH is unreachable in these tests, so only the system can resolve this name.
+        let (addr, _) = spawn_tls_peer(Peer::AcceptsAnything).await;
+        let target = format!("localhost:{}", addr.port());
+        let mut client = connect_through_proxy(&target, false, |_| false).await;
+
+        let mut established = vec![0u8; CONNECT_ESTABLISHED.len()];
+        client.read_exact(&mut established).await.unwrap();
+        assert_eq!(established, CONNECT_ESTABLISHED);
+        let hello = crate::dpi::tests::build_client_hello("localhost");
+        client.write_all(&hello).await.unwrap();
+        let mut response = vec![0u8; SERVER_HELLO.len()];
+        client.read_exact(&mut response).await.unwrap();
+        assert_eq!(response, SERVER_HELLO);
+    }
+
+    #[tokio::test]
+    async fn sends_hello_normally_only_to_addresses_not_tried_before() {
+        let (addr, connections) = spawn_tls_peer(Peer::RejectsSplitHello).await;
+        let hello = crate::dpi::tests::build_client_hello("localhost");
+        let send = |tried: Vec<IpAddr>, hello: Vec<u8>| async move {
+            send_hello_normally("localhost", addr.port(), &tried, &hello)
+                .await
+                .map(|(_, response)| response)
+        };
+        assert_eq!(
+            send(Vec::new(), hello.clone()).await.as_deref(),
+            Some(SERVER_HELLO)
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+        let loopback = vec![addr.ip(), IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1])];
+        assert_eq!(send(loopback, hello).await, None);
+        assert_eq!(send(Vec::new(), b"not tls".to_vec()).await, None);
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -152,7 +152,8 @@ fn describe(host: &str, verdict: &Verdict) -> String {
         ),
         Verdict::PrivateName => format!(
             "{host} only exists on this network.\n\n\
-             ViaDNS uses public DNS, so internal school or work sites open only while it is off."
+             Internal school or work sites like this open only while you are connected to their \
+             network."
         ),
         Verdict::FailsEverywhere => format!(
             "{host} does not open, even with ViaDNS.\n\n\
