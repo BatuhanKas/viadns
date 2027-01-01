@@ -11,7 +11,7 @@ use tokio::time::timeout;
 use crate::cache::DnsCache;
 use crate::config::Config;
 use crate::dpi::find_client_hello_sni;
-use crate::proxy::{send_client_hello, SplitIntolerantHosts};
+use crate::proxy::{send_client_hello, MethodMemory};
 use crate::server::handle_query;
 use crate::tun::TunDevice;
 use crate::upstream::DohPool;
@@ -33,7 +33,7 @@ const MAX_TLS_RECORD: usize = 5 + 16 * 1024;
 pub struct Tunnel {
     pool: Arc<DohPool>,
     cache: Arc<DnsCache>,
-    intolerant_hosts: Arc<SplitIntolerantHosts>,
+    memory: Arc<MethodMemory>,
 }
 
 impl Tunnel {
@@ -45,7 +45,7 @@ impl Tunnel {
                 Duration::from_secs(5),
                 Duration::from_secs(3600),
             )),
-            intolerant_hosts: Arc::default(),
+            memory: Arc::default(),
         })
     }
 
@@ -107,7 +107,7 @@ impl Tunnel {
                 let host = String::from_utf8_lossy(&first[sni]).into_owned();
                 let response;
                 (upstream, response) =
-                    send_client_hello(upstream, &host, &first, 1, &self.intolerant_hosts).await?;
+                    send_client_hello(upstream, &host, &first, 1, &self.memory).await?;
                 app.write_all(&response).await?;
             } else {
                 upstream.write_all(&first).await?;

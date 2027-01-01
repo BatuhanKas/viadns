@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use hickory_proto::rr::RecordType;
-use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{copy_bidirectional, AsyncReadExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 use crate::diagnostics::{build_dns_query, extract_first_ipv4};
-use crate::dpi::find_client_hello_sni;
+use crate::dpi::Method;
 use crate::site_check::{client, open, parse_host, Outcome};
 use crate::upstream::DohPool;
 
@@ -31,120 +31,6 @@ const QUICK_DNS_TIMEOUT: Duration = Duration::from_secs(5);
 const ATTEMPTS: usize = 2;
 const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
-const PAUSE: Duration = Duration::from_millis(300);
-const RECORD_HEADER_LEN: usize = 5;
-/// Reaches the home router but not the provider.
-const SHORT_TTL: u32 = 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Method {
-    Plain,
-    Records,
-    RecordsInOnePacket,
-    RecordsWithPause,
-    TinyFirstRecord,
-    ManyRecords,
-    Packets,
-    TinyFirstPacket,
-    ReversedPackets,
-    ReversedRecords,
-}
-
-impl Method {
-    const ALL: [Self; 10] = [
-        Self::Plain,
-        Self::Records,
-        Self::RecordsInOnePacket,
-        Self::RecordsWithPause,
-        Self::TinyFirstRecord,
-        Self::ManyRecords,
-        Self::Packets,
-        Self::TinyFirstPacket,
-        Self::ReversedPackets,
-        Self::ReversedRecords,
-    ];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Plain => "no method",
-            Self::Records => "records (used now)",
-            Self::RecordsInOnePacket => "records, one packet",
-            Self::RecordsWithPause => "records, pause",
-            Self::TinyFirstRecord => "tiny first record",
-            Self::ManyRecords => "many records",
-            Self::Packets => "packets",
-            Self::TinyFirstPacket => "tiny first packet",
-            Self::ReversedPackets => "reversed packets",
-            Self::ReversedRecords => "reversed records",
-        }
-    }
-
-    /// The parts to send one after the other, or `None` if this is not a ClientHello.
-    fn parts(self, hello: &[u8]) -> Option<Vec<Vec<u8>>> {
-        let sni = find_client_hello_sni(hello)?;
-        let middle = sni.start + (sni.len() / 2).max(1);
-        Some(match self {
-            Self::Plain => vec![hello.to_vec()],
-            Self::Records | Self::RecordsWithPause | Self::ReversedRecords => {
-                split_records(hello, &[middle])?
-            }
-            Self::RecordsInOnePacket => vec![split_records(hello, &[middle])?.concat()],
-            Self::TinyFirstRecord => split_records(hello, &[RECORD_HEADER_LEN + 1])?,
-            Self::ManyRecords => {
-                let cuts: Vec<usize> = (sni.start..sni.end).step_by(2).collect();
-                vec![split_records(hello, &cuts)?.concat()]
-            }
-            Self::Packets | Self::ReversedPackets => split_bytes(hello, middle),
-            Self::TinyFirstPacket => split_bytes(hello, 1),
-        })
-    }
-
-    async fn send(self, stream: &mut TcpStream, hello: &[u8]) -> Result<()> {
-        let parts = self
-            .parts(hello)
-            .ok_or_else(|| anyhow!("not a ClientHello"))?;
-        let is_reversed = matches!(self, Self::ReversedPackets | Self::ReversedRecords);
-        let has_pause = matches!(self, Self::RecordsWithPause | Self::TinyFirstPacket);
-
-        let normal_ttl = stream.ttl()?;
-        for (index, part) in parts.iter().enumerate() {
-            if index == 1 && has_pause {
-                sleep(PAUSE).await;
-            }
-            // The first part expires on the way and is sent again by the system, so an inspecting
-            // network sees the parts in the wrong order while the server can still join them.
-            if is_reversed {
-                stream.set_ttl(if index == 0 { SHORT_TTL } else { normal_ttl })?;
-            }
-            stream.write_all(part).await?;
-        }
-        Ok(())
-    }
-}
-
-/// Cuts the payload of a complete TLS record at the given positions in `hello`.
-fn split_records(hello: &[u8], cuts: &[usize]) -> Option<Vec<Vec<u8>>> {
-    let payload_len = usize::from(u16::from_be_bytes([*hello.get(3)?, *hello.get(4)?]));
-    if hello.len() != RECORD_HEADER_LEN + payload_len {
-        return None;
-    }
-    let mut records = Vec::new();
-    let mut start = RECORD_HEADER_LEN;
-    for &end in cuts.iter().chain([&hello.len()]) {
-        let payload = hello.get(start..end).filter(|part| !part.is_empty())?;
-        let mut record = hello[..3].to_vec();
-        record.extend_from_slice(&u16::try_from(payload.len()).ok()?.to_be_bytes());
-        record.extend_from_slice(payload);
-        records.push(record);
-        start = end;
-    }
-    Some(records)
-}
-
-fn split_bytes(hello: &[u8], at: usize) -> Vec<Vec<u8>> {
-    let (first, second) = hello.split_at(at);
-    vec![first.to_vec(), second.to_vec()]
-}
 
 pub async fn run(site: Option<&str>, upstreams: &[String]) -> Result<()> {
     let hosts = match site {
@@ -280,44 +166,4 @@ async fn relay(listener: &TcpListener, method: Method, server: SocketAddr) -> Re
     method.send(&mut upstream, &hello[..len]).await?;
     copy_bidirectional(&mut local, &mut upstream).await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::dpi::tests::build_client_hello;
-
-    #[test]
-    fn every_method_keeps_the_hello_intact() {
-        let hello = build_client_hello("gateway.discord.gg");
-        for method in Method::ALL {
-            let sent = method.parts(&hello).unwrap().concat();
-            let mut payload = Vec::new();
-            let mut rest = sent.as_slice();
-            while !rest.is_empty() {
-                assert_eq!(rest[..3], hello[..3], "{method:?}");
-                let len = usize::from(u16::from_be_bytes([rest[3], rest[4]]));
-                payload.extend_from_slice(&rest[RECORD_HEADER_LEN..RECORD_HEADER_LEN + len]);
-                rest = &rest[RECORD_HEADER_LEN + len..];
-            }
-            assert_eq!(payload, hello[RECORD_HEADER_LEN..], "{method:?}");
-        }
-    }
-
-    #[test]
-    fn hides_the_name_from_every_single_part() {
-        let name = b"gateway.discord.gg";
-        let hello = build_client_hello("gateway.discord.gg");
-        let shows_name = |part: &Vec<u8>| part.windows(name.len()).any(|window| window == name);
-        for method in Method::ALL {
-            let parts = method.parts(&hello).unwrap();
-            let visible = parts.iter().any(shows_name);
-            let keeps_name = matches!(
-                method,
-                Method::Plain | Method::TinyFirstRecord | Method::TinyFirstPacket
-            );
-            assert_eq!(visible, keeps_name, "{method:?}");
-        }
-        assert!(Method::Records.parts(b"GET / HTTP/1.1\r\n\r\n").is_none());
-    }
 }

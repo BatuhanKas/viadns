@@ -1,11 +1,19 @@
+use std::io;
 use std::ops::Range;
+use std::time::Duration;
 
 use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::sleep;
 
 const TLS_RECORD_HANDSHAKE: u8 = 0x16;
 const TLS_HANDSHAKE_CLIENT_HELLO: u8 = 0x01;
 const TLS_EXT_SERVER_NAME: u16 = 0x0000;
 const TLS_SNI_HOST_NAME: u8 = 0x00;
+const RECORD_HEADER_LEN: usize = 5;
+const PAUSE: Duration = Duration::from_millis(300);
+/// Reaches the home router but not the provider.
+const SHORT_TTL: u32 = 1;
 
 pub fn find_client_hello_sni(buf: &[u8]) -> Option<Range<usize>> {
     if buf.len() < 5 || buf[0] != TLS_RECORD_HANDSHAKE {
@@ -119,35 +127,130 @@ pub fn fragment_ranges(buf: &[u8], chunk_size: usize) -> Vec<Range<usize>> {
 /// Splits a single TLS ClientHello record into two valid TLS records inside the SNI field.
 /// This bypasses DPI boxes that reassemble TCP segments but inspect only the first TLS record.
 pub fn split_tls_record(buf: &[u8]) -> Option<Vec<u8>> {
-    let sni = find_client_hello_sni(buf)?;
-    if buf.len() < 5 || buf[0] != TLS_RECORD_HANDSHAKE {
-        return None;
+    Some(split_records(buf, &[sni_middle(buf)?])?.concat())
+}
+
+fn sni_middle(hello: &[u8]) -> Option<usize> {
+    let sni = find_client_hello_sni(hello)?;
+    Some(sni.start + (sni.len() / 2).max(1))
+}
+
+/// Cuts the payload of a complete TLS record at the given positions in `buf`.
+fn split_records(buf: &[u8], cuts: &[usize]) -> Option<Vec<Vec<u8>>> {
+    let payload_len = usize::from(u16::from_be_bytes([*buf.get(3)?, *buf.get(4)?]));
+    let payload_end = RECORD_HEADER_LEN + payload_len;
+    let mut records = Vec::with_capacity(cuts.len() + 1);
+    let mut start = RECORD_HEADER_LEN;
+    for &end in cuts.iter().chain([&payload_end]) {
+        let payload = buf.get(start..end).filter(|part| !part.is_empty())?;
+        let mut record = buf[..3].to_vec();
+        record.extend_from_slice(&u16::try_from(payload.len()).ok()?.to_be_bytes());
+        record.extend_from_slice(payload);
+        records.push(record);
+        start = end;
+    }
+    records.last_mut()?.extend_from_slice(&buf[payload_end..]);
+    Some(records)
+}
+
+fn split_bytes(buf: &[u8], at: usize) -> Vec<Vec<u8>> {
+    let (first, second) = buf.split_at(at);
+    vec![first.to_vec(), second.to_vec()]
+}
+
+/// A way to send the ClientHello. Providers inspect connections differently, so a method that
+/// works on one may fail on another.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Method {
+    #[default]
+    Records,
+    RecordsInTwoPackets,
+    RecordsWithPause,
+    TinyFirstRecord,
+    ManyRecords,
+    Packets,
+    TinyFirstPacket,
+    ReversedPackets,
+    ReversedRecords,
+    Plain,
+}
+
+impl Method {
+    /// `Plain` comes last, because some networks block a server for a while after seeing the name.
+    pub const ALL: [Self; 10] = [
+        Self::Records,
+        Self::RecordsInTwoPackets,
+        Self::RecordsWithPause,
+        Self::TinyFirstRecord,
+        Self::ManyRecords,
+        Self::Packets,
+        Self::TinyFirstPacket,
+        Self::ReversedPackets,
+        Self::ReversedRecords,
+        Self::Plain,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Records => "records (default)",
+            Self::RecordsInTwoPackets => "records, two packets",
+            Self::RecordsWithPause => "records, pause",
+            Self::TinyFirstRecord => "tiny first record",
+            Self::ManyRecords => "many records",
+            Self::Packets => "packets",
+            Self::TinyFirstPacket => "tiny first packet",
+            Self::ReversedPackets => "reversed packets",
+            Self::ReversedRecords => "reversed records",
+            Self::Plain => "no method",
+        }
     }
 
-    let declared_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
-    let payload_end = 5usize.checked_add(declared_len)?;
-    if payload_end > buf.len() {
-        return None;
+    /// The parts to send one after the other, or `None` if this is not a complete ClientHello.
+    fn parts(self, hello: &[u8]) -> Option<Vec<Vec<u8>>> {
+        let middle = sni_middle(hello)?;
+        Some(match self {
+            Self::Plain => vec![hello.to_vec()],
+            Self::Records => vec![split_records(hello, &[middle])?.concat()],
+            Self::RecordsInTwoPackets | Self::RecordsWithPause | Self::ReversedRecords => {
+                split_records(hello, &[middle])?
+            }
+            Self::TinyFirstRecord => split_records(hello, &[RECORD_HEADER_LEN + 1])?,
+            Self::ManyRecords => {
+                let cuts: Vec<usize> = find_client_hello_sni(hello)?.step_by(2).collect();
+                vec![split_records(hello, &cuts)?.concat()]
+            }
+            Self::Packets | Self::ReversedPackets => split_bytes(hello, middle),
+            Self::TinyFirstPacket => split_bytes(hello, 1),
+        })
     }
 
-    let split_at = sni.start + (sni.len() / 2).max(1);
-    let first_payload = &buf[5..split_at];
-    let second_payload = &buf[split_at..payload_end];
-    if first_payload.is_empty() || second_payload.is_empty() {
-        return None;
+    pub async fn send(self, stream: &mut TcpStream, hello: &[u8]) -> io::Result<()> {
+        let parts = self
+            .parts(hello)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a ClientHello"))?;
+        let has_pause = matches!(self, Self::RecordsWithPause | Self::TinyFirstPacket);
+        if matches!(self, Self::ReversedPackets | Self::ReversedRecords) {
+            return send_reversed(stream, &parts).await;
+        }
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 && has_pause {
+                sleep(PAUSE).await;
+            }
+            stream.write_all(part).await?;
+        }
+        Ok(())
     }
+}
 
-    let mut out = Vec::with_capacity(buf.len() + 5);
-    out.extend_from_slice(&buf[0..3]);
-    out.extend_from_slice(&(first_payload.len() as u16).to_be_bytes());
-    out.extend_from_slice(first_payload);
-
-    out.extend_from_slice(&buf[0..3]);
-    out.extend_from_slice(&(second_payload.len() as u16).to_be_bytes());
-    out.extend_from_slice(second_payload);
-
-    out.extend_from_slice(&buf[payload_end..]);
-    Some(out)
+/// The first part expires on the way and is sent again by the system, so an inspecting network
+/// sees the parts in the wrong order while the server can still join them.
+async fn send_reversed(stream: &mut TcpStream, parts: &[Vec<u8>]) -> io::Result<()> {
+    let normal_ttl = stream.ttl()?;
+    for (index, part) in parts.iter().enumerate() {
+        stream.set_ttl(if index == 0 { SHORT_TTL } else { normal_ttl })?;
+        stream.write_all(part).await?;
+    }
+    Ok(())
 }
 
 pub async fn write_fragmented<W: AsyncWrite + Unpin>(
@@ -299,5 +402,39 @@ pub(crate) mod tests {
         assert!(matcher.should_bypass("CDN.DISCORD.COM."));
         assert!(!matcher.should_bypass("notdiscord.com"));
         assert!(!matcher.should_bypass("example.com"));
+    }
+
+    #[test]
+    fn every_method_keeps_the_hello_intact() {
+        let hello = build_client_hello("gateway.discord.gg");
+        for method in Method::ALL {
+            let sent = method.parts(&hello).unwrap().concat();
+            let mut payload = Vec::new();
+            let mut rest = sent.as_slice();
+            while !rest.is_empty() {
+                assert_eq!(rest[..3], hello[..3], "{method:?}");
+                let len = usize::from(u16::from_be_bytes([rest[3], rest[4]]));
+                payload.extend_from_slice(&rest[RECORD_HEADER_LEN..RECORD_HEADER_LEN + len]);
+                rest = &rest[RECORD_HEADER_LEN + len..];
+            }
+            assert_eq!(payload, hello[RECORD_HEADER_LEN..], "{method:?}");
+        }
+    }
+
+    #[test]
+    fn hides_the_name_from_every_single_part() {
+        let name = b"gateway.discord.gg";
+        let hello = build_client_hello("gateway.discord.gg");
+        let shows_name = |part: &Vec<u8>| part.windows(name.len()).any(|window| window == name);
+        for method in Method::ALL {
+            let visible = method.parts(&hello).unwrap().iter().any(shows_name);
+            let keeps_name = matches!(
+                method,
+                Method::Plain | Method::TinyFirstRecord | Method::TinyFirstPacket
+            );
+            assert_eq!(visible, keeps_name, "{method:?}");
+        }
+        assert!(Method::Records.parts(b"GET / HTTP/1.1\r\n\r\n").is_none());
+        assert!(Method::Records.parts(&hello[..hello.len() - 1]).is_none());
     }
 }

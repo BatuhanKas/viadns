@@ -11,11 +11,12 @@ use hickory_proto::op::{Message, MessageType, OpCode, Query};
 use hickory_proto::rr::{Name, RData, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{lookup_host, TcpListener, TcpStream};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
 use crate::cache::DnsCache;
-use crate::dpi::{split_tls_record, write_fragmented, DomainMatcher};
+use crate::dpi::{split_tls_record, write_fragmented, DomainMatcher, Method};
 use crate::upstream::DohPool;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -25,6 +26,8 @@ const NEXT_ADDRESS_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ADDRESSES: usize = 4;
 const FIRST_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(3);
 const RETRY_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the intact ClientHello may stay unanswered before the other methods are tried too.
+const SEARCH_DELAY: Duration = Duration::from_secs(2);
 const MAX_REMEMBERED_HOSTS: usize = 4096;
 const TLS_RECORD_HANDSHAKE: u8 = 0x16;
 const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
@@ -36,19 +39,40 @@ pub const METHOD_NOT_ALLOWED: &[u8] =
     b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n";
 const CONNECT_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
-/// Hosts whose servers reject a ClientHello split across TLS records.
+/// Which method to start with. Forgotten when viadns stops, because networks change.
 #[derive(Default)]
-pub(crate) struct SplitIntolerantHosts(RwLock<HashSet<String>>);
+pub(crate) struct MethodMemory(RwLock<KnownMethods>);
 
-impl SplitIntolerantHosts {
-    fn contains(&self, host: &str) -> bool {
-        self.0.read().is_ok_and(|hosts| hosts.contains(host))
+#[derive(Default)]
+struct KnownMethods {
+    /// Gets past the inspection of the current network.
+    network: Method,
+    /// Hosts whose servers reject a ClientHello split across TLS records.
+    split_intolerant: HashSet<String>,
+}
+
+impl MethodMemory {
+    fn network_method(&self) -> Method {
+        self.0.read().map(|known| known.network).unwrap_or_default()
     }
 
-    fn set(&self, host: &str, intolerant: bool) {
-        let Ok(mut hosts) = self.0.write() else {
+    fn set_network_method(&self, method: Method) {
+        if let Ok(mut known) = self.0.write() {
+            known.network = method;
+        }
+    }
+
+    fn is_split_intolerant(&self, host: &str) -> bool {
+        self.0
+            .read()
+            .is_ok_and(|known| known.split_intolerant.contains(host))
+    }
+
+    fn set_split_intolerant(&self, host: &str, intolerant: bool) {
+        let Ok(mut known) = self.0.write() else {
             return;
         };
+        let hosts = &mut known.split_intolerant;
         if !intolerant {
             hosts.remove(host);
             return;
@@ -133,7 +157,7 @@ impl ProxyServer {
     }
 
     pub async fn run(self) -> Result<()> {
-        let intolerant_hosts = Arc::new(SplitIntolerantHosts::default());
+        let memory = Arc::new(MethodMemory::default());
 
         loop {
             match self.listener.accept().await {
@@ -141,7 +165,7 @@ impl ProxyServer {
                     let pool = Arc::clone(&self.pool);
                     let cache = Arc::clone(&self.cache);
                     let matcher = Arc::clone(&self.matcher);
-                    let intolerant_hosts = Arc::clone(&intolerant_hosts);
+                    let memory = Arc::clone(&memory);
                     let options = Options {
                         chunk_size: self.chunk_size,
                         relay_only: self.relay_only.load(Ordering::Relaxed),
@@ -149,8 +173,7 @@ impl ProxyServer {
                     };
                     tokio::spawn(async move {
                         if let Err(err) =
-                            handle_client(stream, pool, cache, matcher, intolerant_hosts, options)
-                                .await
+                            handle_client(stream, pool, cache, matcher, memory, options).await
                         {
                             debug!(%peer, error = %err, "proxy connection ended");
                         }
@@ -169,7 +192,7 @@ async fn handle_client(
     pool: Arc<DohPool>,
     cache: Arc<DnsCache>,
     matcher: Arc<DomainMatcher>,
-    intolerant_hosts: Arc<SplitIntolerantHosts>,
+    memory: Arc<MethodMemory>,
     options: Options,
 ) -> Result<()> {
     let _ = client.set_nodelay(true);
@@ -245,14 +268,8 @@ async fn handle_client(
             Some(0) => return Ok(()),
             Some(n) => {
                 let hello = &first[..n];
-                let sent = send_client_hello(
-                    upstream,
-                    &host,
-                    hello,
-                    options.chunk_size,
-                    &intolerant_hosts,
-                )
-                .await;
+                let sent =
+                    send_client_hello(upstream, &host, hello, options.chunk_size, &memory).await;
                 let failed = match &sent {
                     Ok((_, response)) => response
                         .first()
@@ -316,9 +333,14 @@ async fn send_hello_normally(
     split_tls_record(hello)?;
     let mut upstream = connect_normally(host, port, tried).await?;
     let _ = upstream.set_nodelay(true);
-    let response = exchange_hello(&mut upstream, hello, FIRST_SERVER_HELLO_TIMEOUT)
-        .await
-        .ok()?;
+    let response = exchange_hello(
+        &mut upstream,
+        hello,
+        Method::Plain,
+        FIRST_SERVER_HELLO_TIMEOUT,
+    )
+    .await
+    .ok()?;
     (response[0] == TLS_RECORD_HANDSHAKE).then_some((upstream, response))
 }
 
@@ -381,31 +403,33 @@ fn rewrite_http_request(request: &[u8]) -> Option<(String, u16, Vec<u8>)> {
     Some((host, port, out))
 }
 
-/// Sends the ClientHello split across TLS records, or intact for hosts known to reject that.
-/// If the server does not answer with a handshake, reconnects and tries the other form.
+/// Sends the ClientHello with the method that works on this network, or intact for hosts known to
+/// reject split ones. If the server does not answer with a handshake, tries the other form, and if
+/// that is blocked as well, all remaining methods.
 /// Returns the usable connection and any server bytes already read from it.
 pub(crate) async fn send_client_hello(
     mut upstream: TcpStream,
     host: &str,
     hello: &[u8],
     chunk_size: usize,
-    intolerant_hosts: &SplitIntolerantHosts,
+    memory: &MethodMemory,
 ) -> Result<(TcpStream, Vec<u8>)> {
-    let Some(split_hello) = split_tls_record(hello) else {
+    if split_tls_record(hello).is_none() {
         write_fragmented(&mut upstream, hello, chunk_size).await?;
         return Ok((upstream, Vec::new()));
-    };
+    }
 
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    let split_first = !intolerant_hosts.contains(&host);
+    let network_method = memory.network_method();
+    let split_first = !memory.is_split_intolerant(&host);
     let (first, second) = if split_first {
-        (split_hello.as_slice(), hello)
+        (network_method, Method::Plain)
     } else {
-        (hello, split_hello.as_slice())
+        (Method::Plain, network_method)
     };
 
     let remote_addr = upstream.peer_addr()?;
-    let attempt = exchange_hello(&mut upstream, first, FIRST_SERVER_HELLO_TIMEOUT).await;
+    let attempt = exchange_hello(&mut upstream, hello, first, FIRST_SERVER_HELLO_TIMEOUT).await;
     if let Ok(response) = attempt {
         if response[0] == TLS_RECORD_HANDSHAKE {
             return Ok((upstream, response));
@@ -413,13 +437,66 @@ pub(crate) async fn send_client_hello(
     }
     drop(upstream);
 
-    debug!(%host, split_first, "ClientHello rejected, retrying in the other form");
-    let mut upstream = timeout(CONNECT_TIMEOUT, TcpStream::connect(remote_addr)).await??;
-    let _ = upstream.set_nodelay(true);
-    let response = exchange_hello(&mut upstream, second, RETRY_SERVER_HELLO_TIMEOUT).await?;
-    if response[0] == TLS_RECORD_HANDSHAKE {
-        intolerant_hosts.set(&host, split_first);
+    debug!(%host, ?first, "ClientHello rejected, retrying in the other form");
+    let retry = open_with(second, remote_addr, hello, RETRY_SERVER_HELLO_TIMEOUT);
+    tokio::pin!(retry);
+    let mut result = timeout(SEARCH_DELAY, &mut retry).await.ok();
+    // An answer of any kind means that the server was reached, so nothing is blocked.
+    if split_first && !matches!(result, Some(Ok(_))) {
+        if let Some((method, opened)) = find_method(remote_addr, hello, network_method).await {
+            debug!(%host, ?method, "found a method that works on this network");
+            memory.set_network_method(method);
+            return Ok(opened);
+        }
     }
+    if result.is_none() {
+        result = Some(retry.await);
+    }
+    let (upstream, response) = result.ok_or_else(|| anyhow!("no response to ClientHello"))??;
+    if response[0] == TLS_RECORD_HANDSHAKE {
+        memory.set_split_intolerant(&host, split_first);
+    }
+    Ok((upstream, response))
+}
+
+/// Tries all methods at the same time, except those that just failed. The fastest one wins.
+async fn find_method(
+    addr: SocketAddr,
+    hello: &[u8],
+    failed: Method,
+) -> Option<(Method, (TcpStream, Vec<u8>))> {
+    let hello: Arc<[u8]> = hello.into();
+    let mut attempts = JoinSet::new();
+    for method in Method::ALL {
+        if method != failed && method != Method::Plain {
+            let hello = Arc::clone(&hello);
+            attempts.spawn(async move {
+                let opened = open_with(method, addr, &hello, FIRST_SERVER_HELLO_TIMEOUT).await;
+                (method, opened)
+            });
+        }
+    }
+    // Dropping the set closes the connections that are not needed any more.
+    while let Some(attempt) = attempts.join_next().await {
+        if let Ok((method, Ok(opened))) = attempt {
+            if opened.1[0] == TLS_RECORD_HANDSHAKE {
+                return Some((method, opened));
+            }
+        }
+    }
+    None
+}
+
+/// Opens a new connection and sends the ClientHello with the method.
+async fn open_with(
+    method: Method,
+    addr: SocketAddr,
+    hello: &[u8],
+    limit: Duration,
+) -> Result<(TcpStream, Vec<u8>)> {
+    let mut upstream = timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await??;
+    let _ = upstream.set_nodelay(true);
+    let response = exchange_hello(&mut upstream, hello, method, limit).await?;
     Ok((upstream, response))
 }
 
@@ -427,9 +504,10 @@ pub(crate) async fn send_client_hello(
 async fn exchange_hello(
     upstream: &mut TcpStream,
     hello: &[u8],
+    method: Method,
     limit: Duration,
 ) -> Result<Vec<u8>> {
-    upstream.write_all(hello).await?;
+    method.send(upstream, hello).await?;
     let mut response = vec![0u8; 4096];
     let n = timeout(limit, upstream.read(&mut response))
         .await
@@ -574,6 +652,11 @@ mod tests {
         RejectsSplitHello,
         RejectsIntactHello,
         StallsOnSplitHello,
+        /// A network that joins two records but gives up on more, and drops the connection.
+        BlocksUpToTwoRecords,
+        /// The same, but it never answers.
+        SwallowsUpToTwoRecords,
+        BlocksEverything,
     }
 
     /// Fake TLS server that answers a ClientHello the way real servers and DPI boxes do.
@@ -600,6 +683,14 @@ mod tests {
                             stream.write_all(&[0x15, 3, 3, 0, 2, 2, 47]).await.unwrap();
                         }
                         (Peer::StallsOnSplitHello, true) => std::future::pending().await,
+                        (Peer::BlocksEverything, _) => {}
+                        (Peer::BlocksUpToTwoRecords | Peer::SwallowsUpToTwoRecords, _)
+                            if records_in_hello(&mut stream, &payload).await <= 2 =>
+                        {
+                            if matches!(peer, Peer::SwallowsUpToTwoRecords) {
+                                std::future::pending::<()>().await;
+                            }
+                        }
                         _ => {
                             stream.write_all(SERVER_HELLO).await.unwrap();
                             let mut rest = Vec::new();
@@ -612,9 +703,24 @@ mod tests {
         (addr, connections)
     }
 
+    /// Reads the rest of a ClientHello of which the first record is already there.
+    async fn records_in_hello(stream: &mut TcpStream, first: &[u8]) -> usize {
+        let hello_len = 4 + usize::from(u16::from_be_bytes([first[2], first[3]]));
+        let (mut received, mut records) = (first.len(), 1);
+        while received < hello_len {
+            let mut header = [0u8; 5];
+            stream.read_exact(&mut header).await.unwrap();
+            let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+            stream.read_exact(&mut vec![0u8; len]).await.unwrap();
+            received += len;
+            records += 1;
+        }
+        records
+    }
+
     const SERVER_HELLO: &[u8] = &[0x16, 3, 3, 0, 1, 2];
 
-    async fn first_response(peer: SocketAddr, host: &str, hosts: &SplitIntolerantHosts) -> Vec<u8> {
+    async fn first_response(peer: SocketAddr, host: &str, hosts: &MethodMemory) -> Vec<u8> {
         let upstream = TcpStream::connect(peer).await.unwrap();
         let hello = crate::dpi::tests::build_client_hello(host);
         let (_, response) = send_client_hello(upstream, host, &hello, 3, hosts)
@@ -799,7 +905,7 @@ mod tests {
 
     #[tokio::test]
     async fn keeps_split_hello_when_server_accepts_it() {
-        let hosts = SplitIntolerantHosts::default();
+        let hosts = MethodMemory::default();
         let (addr, connections) = spawn_tls_peer(Peer::RejectsIntactHello).await;
         assert_eq!(
             first_response(addr, "discord.com", &hosts).await,
@@ -818,7 +924,7 @@ mod tests {
     #[tokio::test]
     async fn retries_intact_hello_and_remembers_intolerant_host() {
         for peer in [Peer::RejectsSplitHello, Peer::StallsOnSplitHello] {
-            let hosts = SplitIntolerantHosts::default();
+            let hosts = MethodMemory::default();
             let (addr, connections) = spawn_tls_peer(peer).await;
             assert_eq!(
                 first_response(addr, "posta.edu.tr", &hosts).await,
@@ -836,13 +942,49 @@ mod tests {
 
     #[tokio::test]
     async fn returns_to_split_hello_when_remembered_host_gets_blocked() {
-        let hosts = SplitIntolerantHosts::default();
-        hosts.set("discord.com", true);
+        let hosts = MethodMemory::default();
+        hosts.set_split_intolerant("discord.com", true);
         let (addr, _) = spawn_tls_peer(Peer::RejectsIntactHello).await;
         assert_eq!(
             first_response(addr, "discord.com", &hosts).await,
             SERVER_HELLO
         );
-        assert!(!hosts.contains("discord.com"));
+        assert!(!hosts.is_split_intolerant("discord.com"));
+    }
+
+    #[tokio::test]
+    async fn finds_another_method_when_the_usual_one_is_blocked_and_keeps_it() {
+        for peer in [Peer::BlocksUpToTwoRecords, Peer::SwallowsUpToTwoRecords] {
+            let memory = MethodMemory::default();
+            let (addr, connections) = spawn_tls_peer(peer).await;
+            assert_eq!(
+                first_response(addr, "gateway.discord.gg", &memory).await,
+                SERVER_HELLO
+            );
+            assert_eq!(memory.network_method(), Method::ManyRecords);
+            assert!(!memory.is_split_intolerant("gateway.discord.gg"));
+
+            let used = connections.load(Ordering::SeqCst);
+            assert_eq!(
+                first_response(addr, "cdn.discordapp.com", &memory).await,
+                SERVER_HELLO
+            );
+            assert_eq!(connections.load(Ordering::SeqCst), used + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_the_method_when_nothing_gets_through() {
+        let memory = MethodMemory::default();
+        let (addr, _) = spawn_tls_peer(Peer::BlocksEverything).await;
+        let upstream = TcpStream::connect(addr).await.unwrap();
+        let hello = crate::dpi::tests::build_client_hello("discord.com");
+        assert!(
+            send_client_hello(upstream, "discord.com", &hello, 3, &memory)
+                .await
+                .is_err()
+        );
+        assert_eq!(memory.network_method(), Method::Records);
+        assert!(!memory.is_split_intolerant("discord.com"));
     }
 }
