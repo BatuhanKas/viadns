@@ -150,13 +150,13 @@ No. There is no remote server and no account. Sites still see your real IP addre
 Any app that follows the system proxy settings, such as Chrome, Safari, Edge, and Discord.
 
 **A site is still blocked. Why?**
-ViaDNS gets past DNS and SNI (DPI) blocks. If your ISP blocks the site's IP address itself, you need a VPN.
+ViaDNS gets past DNS and SNI (DPI) blocks. It tries several ways and keeps the one that works with your provider, so the first attempt can take a few seconds. If your ISP blocks the site's IP address itself, you need a VPN.
 
 **Can I keep a site out of ViaDNS?**
 Yes. On Windows, copy its address and choose Excluded Sites → Exclude Copied Site. On macOS, add it in Settings. On Linux, use `viadns exclude add`. The site then connects as if ViaDNS were off.
 
 **How do I report a problem?**
-Choose Report a Problem in the app. You see the whole report before anything is sent.
+Choose Report a Problem in the app. You see the whole report before anything is sent. Send passes it on to the developer, together with the name of your internet provider and your country. You do not need an account. On Linux, it opens a prefilled GitHub issue.
 
 **I used GoodbyeDPI, Zapret, or SplitWire-Turkey before. Is that a problem?**
 Yes, two bypass programs get in each other's way, even if only parts of one are left. On Windows, ViaDNS finds them when it starts and offers to remove them.

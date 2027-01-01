@@ -23,7 +23,6 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 // Long enough for the proxy to give up on a split ClientHello and retry with an intact one.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(8);
-const ISSUES_URL: &str = "https://github.com/BatuhanKas/viadns/issues";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -149,7 +148,7 @@ fn describe(host: &str, verdict: &Verdict) -> String {
         ),
         Verdict::OnlyWithoutViadns => format!(
             "{host} opens normally, but not through ViaDNS.\n\n\
-             This looks like a ViaDNS problem. Please report the site at {ISSUES_URL}"
+             This looks like a ViaDNS problem. Please send it with Report a Problem."
         ),
         Verdict::PrivateName => format!(
             "{host} only exists on this network.\n\n\
@@ -158,8 +157,8 @@ fn describe(host: &str, verdict: &Verdict) -> String {
         ),
         Verdict::FailsEverywhere => format!(
             "{host} does not open, even with ViaDNS.\n\n\
-             Its server can be reached, but the connection fails. Please report the site at \
-             {ISSUES_URL}"
+             Its server can be reached, but the connection fails. Please send it with Report a \
+             Problem."
         ),
         Verdict::NotResponding => format!(
             "{host} is not responding.\n\n\
