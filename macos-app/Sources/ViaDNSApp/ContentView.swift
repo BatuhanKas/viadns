@@ -20,22 +20,24 @@ struct ContentView: View {
             Group {
                 switch model.selectedTab {
                 case .control:
-                    controlTab
+                    ScrollView { controlTab }
                 case .settings:
-                    settingsTab
+                    ScrollView { settingsTab }
                 case .diagnostics:
                     diagnosticsTab
                 case .logs:
                     logsTab
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 210, alignment: .top)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
             Divider()
             footerBar
         }
         .padding(14)
-        .frame(width: 356)
+        // The menu bar window keeps the size it opened with, so a taller tab would cover the footer.
+        .frame(width: 356, height: 440)
         .background(.ultraThinMaterial)
     }
 
@@ -332,30 +334,23 @@ struct ContentView: View {
                 }
                 .controlSize(.small)
 
-                if !model.excludedSites.isEmpty {
-                    ScrollView {
-                        VStack(spacing: 3) {
-                            ForEach(model.excludedSites, id: \.self) { site in
-                                HStack {
-                                    Text(site)
-                                        .font(.caption)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer()
-                                    Button {
-                                        model.includeSite(site)
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                    }
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(.secondary)
-                                    .help("Use ViaDNS for \(site) again")
-                                    .accessibilityLabel("Remove \(site)")
-                                }
-                            }
+                ForEach(model.excludedSites, id: \.self) { site in
+                    HStack {
+                        Text(site)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button {
+                            model.includeSite(site)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
                         }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Use ViaDNS for \(site) again")
+                        .accessibilityLabel("Remove \(site)")
                     }
-                    .frame(height: min(CGFloat(model.excludedSites.count) * 19, 76))
                 }
             }
         }
@@ -413,7 +408,7 @@ struct ContentView: View {
                     .textSelection(.enabled)
                     .padding(10)
             }
-            .frame(height: 170)
+            .frame(maxHeight: .infinity)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color.black.opacity(0.22))
@@ -454,7 +449,7 @@ struct ContentView: View {
                         .padding(10)
                 }
             }
-            .frame(height: 175)
+            .frame(maxHeight: .infinity)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color.black.opacity(0.22))
