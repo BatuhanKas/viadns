@@ -21,6 +21,31 @@ enum Protection: String {
     }
 }
 
+enum UpdateCheck: Sendable {
+    case available(version: String, current: String)
+    case upToDate(current: String)
+    case failed
+
+    /// Reads the output of `viadns update --check`.
+    init(output: String) {
+        let tokens = output.split(whereSeparator: \.isWhitespace)
+        func value(_ name: String) -> String? {
+            tokens.first { $0.hasPrefix("\(name)=") }.map { String($0.dropFirst(name.count + 1)) }
+        }
+        guard let latest = value("latest"), let current = value("current") else {
+            self = .failed
+            return
+        }
+        self = value("update_available") == "true"
+            ? .available(version: latest, current: current)
+            : .upToDate(current: current)
+    }
+
+    var isFailure: Bool {
+        if case .failed = self { true } else { false }
+    }
+}
+
 enum AppTab: String, CaseIterable, Identifiable {
     case control = "Control"
     case settings = "Settings"
@@ -53,12 +78,20 @@ final class ViaDNSViewModel: ObservableObject {
     @AppStorage("chunkSize") var chunkSize = 3
     @AppStorage("extraDomains") var extraDomains = ""
     @AppStorage("binaryPath") var binaryPath = ""
+    /// Protection was on when an update closed the app, so the new version turns it on again.
+    @AppStorage("resumeAfterUpdate") private var resumeAfterUpdate = false
 
     /// Stays alive after Stop, relaying apps that still use the proxy address, until Quit.
     private var daemonProcess: Process?
     private var controlPipe: Pipe?
     private var outputPipe: Pipe?
     private var lastSiteCheck = ""
+    /// Asked once per version, so choosing Later stays quiet until the app is opened again.
+    private var askedVersion: String?
+    /// At login the network is often not up yet.
+    private nonisolated static let updateCheckRetryDelays: [Duration] = [
+        .seconds(5), .seconds(15), .seconds(30),
+    ]
     private var afterDaemonExit: (() -> Void)?
     private let maxLogLines = 100
 
@@ -70,6 +103,10 @@ final class ViaDNSViewModel: ObservableObject {
         refreshServiceStatus()
         refreshExcludedSites()
         checkForUpdates(silent: true)
+        if resumeAfterUpdate {
+            resumeAfterUpdate = false
+            startDaemon()
+        }
     }
 
     /// Undoes a system proxy left behind by a viadns that died. Does nothing while one is running.
@@ -183,6 +220,10 @@ final class ViaDNSViewModel: ObservableObject {
             controlPipe = control
             isRunning = true
             verifyProtection(of: process, binary: binary)
+            // The app can stay open for weeks, so the check at launch is not enough.
+            if availableUpdate == nil {
+                checkForUpdates(silent: true)
+            }
             appendLogs(["[app] started: \(binary.lastPathComponent) \(buildDaemonArgs().joined(separator: " "))"])
         } catch {
             pipe.fileHandleForReading.readabilityHandler = nil
@@ -346,21 +387,83 @@ final class ViaDNSViewModel: ObservableObject {
             appendLogs(["[app] Checking for updates…"])
         }
         Task.detached {
-            let output = Self.executeSync(binary: binary, args: ["update", "--check"])
-            let latest = Self.parseAvailableUpdate(output)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                if !silent {
-                    self.isBusy = false
+            func check() -> UpdateCheck {
+                UpdateCheck(output: Self.executeSync(binary: binary, args: ["update", "--check"]))
+            }
+            var result = check()
+            if silent {
+                for delay in Self.updateCheckRetryDelays where result.isFailure {
+                    try? await Task.sleep(for: delay)
+                    result = check()
                 }
-                self.availableUpdate = latest
-                if !silent {
-                    if let latest {
-                        self.appendLogs(["[app] Update available: v\(latest)"])
-                    } else {
-                        self.appendLogs(["[app] Up to date."])
-                    }
-                }
+            }
+            await self.finishUpdateCheck(result, silent: silent)
+        }
+    }
+
+    private func finishUpdateCheck(_ result: UpdateCheck, silent: Bool) {
+        if !silent {
+            isBusy = false
+        }
+        switch result {
+        case .available(let version, let current):
+            availableUpdate = version
+            appendLogs(["[app] Update available: v\(version)"])
+            // An update that is already running must not be interrupted by the question.
+            if !isBusy, !silent || askedVersion != version {
+                askedVersion = version
+                askToUpdate(to: version, from: current)
+            }
+        case .upToDate(let current):
+            availableUpdate = nil
+            if !silent {
+                inform("No update available", "You already have the latest version (v\(current)).")
+            }
+        case .failed:
+            if !silent {
+                inform("Could not check for updates", "Check your internet connection and try again.")
+            }
+        }
+    }
+
+    private func askToUpdate(to version: String, from current: String) {
+        showAlert {
+            Self.updateAlert(to: version, from: current)
+        } then: { [weak self] response in
+            if response == .alertFirstButtonReturn {
+                self?.installUpdate()
+            }
+        }
+    }
+
+    static func updateAlert(to version: String, from current: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Update available: v\(version)"
+        alert.informativeText =
+            "You have v\(current). Do you want to update now? ViaDNS will restart."
+        alert.addButton(withTitle: "Update Now")
+        alert.addButton(withTitle: "Later")
+        return alert
+    }
+
+    private func inform(_ title: String, _ details: String) {
+        showAlert {
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = details
+            return alert
+        } then: { _ in }
+    }
+
+    /// Runs outside the main queue, which would otherwise stand still until the alert is closed.
+    private func showAlert(
+        _ makeAlert: @escaping @MainActor @Sendable () -> NSAlert,
+        then handle: @escaping @MainActor @Sendable (NSApplication.ModalResponse) -> Void
+    ) {
+        RunLoop.main.perform {
+            MainActor.assumeIsolated {
+                NSApp.activate()
+                handle(makeAlert().runModal())
             }
         }
     }
@@ -370,9 +473,11 @@ final class ViaDNSViewModel: ObservableObject {
             lastError = "viadns binary not found."
             return
         }
+        guard !isBusy else { return }
         isBusy = true
         lastError = nil
         appendLogs(["[app] Downloading and verifying update…"])
+        resumeAfterUpdate = isRunning
         shutDownDaemon { [weak self] in self?.runUpdate(binary: binary) }
     }
 
@@ -391,6 +496,10 @@ final class ViaDNSViewModel: ObservableObject {
                         NSApp.terminate(nil)
                     }
                 } else {
+                    if self.resumeAfterUpdate {
+                        self.resumeAfterUpdate = false
+                        self.startDaemon()
+                    }
                     self.lastError = "Update failed. Check Logs for details."
                 }
             }
@@ -472,16 +581,6 @@ final class ViaDNSViewModel: ObservableObject {
         if logs.count > maxLogLines {
             logs.removeFirst(logs.count - maxLogLines)
         }
-    }
-
-    private nonisolated static func parseAvailableUpdate(_ output: String) -> String? {
-        guard output.contains("update_available=true") else { return nil }
-        for token in output.split(whereSeparator: \.isWhitespace) {
-            if token.hasPrefix("latest=") {
-                return String(token.dropFirst("latest=".count))
-            }
-        }
-        return nil
     }
 
     private nonisolated static func executeSync(binary: URL, args: [String]) -> String {
