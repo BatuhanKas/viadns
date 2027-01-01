@@ -213,7 +213,14 @@ fn install_macos_app_bundle(
         src = escape_sh(&new_app.display().to_string()),
         tmp = escape_sh(&tmp_dir.display().to_string()),
     );
-    Command::new("sh").args(["-c", &script]).spawn()?;
+    // The app reads our output until it ends. Inherited by the script, it would stay open until
+    // the script opens the new app, which does nothing while the old one is still running.
+    Command::new("sh")
+        .args(["-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     Ok(())
 }
 
