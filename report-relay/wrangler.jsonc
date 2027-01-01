@@ -1,0 +1,14 @@
+{
+  "name": "viadns-report",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Reports only go to Telegram and are not kept in any log.
+  "observability": { "enabled": false },
+  // Counted per minute and per Cloudflare location.
+  "ratelimits": [
+    { "name": "SENDER_LIMIT", "namespace_id": "4101", "simple": { "limit": 3, "period": 60 } },
+    { "name": "TOTAL_LIMIT", "namespace_id": "4102", "simple": { "limit": 20, "period": 60 } }
+  ]
+}

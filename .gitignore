@@ -3,6 +3,8 @@
 
 /macos-app/.build/
 /macos-app/dist/
+/report-relay/.wrangler/
+/report-relay/node_modules/
 
 .DS_Store
 .AppleDouble
