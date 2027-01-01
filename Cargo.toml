@@ -1,6 +1,6 @@
 [package]
 name = "viadns"
-version = "1.2.11"
+version = "1.2.12"
 edition = "2021"
 description = "Ultra-fast local encrypted DNS resolver and DPI bypass proxy"
 
