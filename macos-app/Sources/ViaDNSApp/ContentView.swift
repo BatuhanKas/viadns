@@ -480,6 +480,15 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            Button {
+                model.openStarPage()
+            } label: {
+                Label("Star on GitHub", systemImage: "star")
+            }
+            .buttonStyle(.plain)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.trailing, 8)
             Button("Quit") {
                 model.quitApp()
             }

@@ -240,7 +240,47 @@ final class ViaDNSViewModel: ObservableObject {
                 // Another viadns may have been started in the meantime.
                 guard let self, self.daemonProcess === process else { return }
                 self.protection = Protection(rawValue: word) ?? .unknown
+                // Never on top of the question about an update.
+                if self.protection == .protected, self.availableUpdate == nil {
+                    self.askForStarIfDue(binary: binary)
+                }
             }
+        }
+    }
+
+    /// viadns counts the successful starts and answers `ask` at most once, also across updates.
+    private func askForStarIfDue(binary: URL) {
+        Task.detached {
+            let answer = Self.executeSync(binary: binary, args: ["star", "--count-success"])
+            guard answer.trimmingCharacters(in: .whitespacesAndNewlines) == "ask" else { return }
+            await self.showStarQuestion()
+        }
+    }
+
+    private func showStarQuestion() {
+        showAlert {
+            Self.starAlert()
+        } then: { [weak self] response in
+            if response == .alertFirstButtonReturn {
+                self?.openStarPage()
+            }
+        }
+    }
+
+    static func starAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Enjoying ViaDNS?"
+        alert.informativeText =
+            "It is free and open source. A star on GitHub helps other people find it. ViaDNS will not ask this again."
+        alert.addButton(withTitle: "Star on GitHub")
+        alert.addButton(withTitle: "No Thanks")
+        return alert
+    }
+
+    func openStarPage() {
+        guard let binary = resolvedBinaryURL else { return }
+        Task.detached {
+            _ = Self.executeSync(binary: binary, args: ["star"])
         }
     }
 
