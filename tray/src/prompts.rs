@@ -6,6 +6,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MESSAGEBOX_STYLE,
 };
 
+use crate::conflicts::SPLITWIRE;
 use crate::dialog;
 
 /// Sends whether the user confirmed quitting.
@@ -40,6 +41,27 @@ pub fn ask_star() -> Receiver<bool> {
         MB_YESNO,
         |choice| choice == IDYES,
     )
+}
+
+/// Sends whether the user wants ViaDNS to remove the programs.
+pub fn ask_remove_conflicts(names: &[&str]) -> Receiver<bool> {
+    let mut text = format!(
+        "Another bypass program is on this computer:\n\n{}\n\nIt changes the same connections as \
+         ViaDNS, so Discord and other sites may not open.\n\nDo you want ViaDNS to remove it? \
+         Windows may ask for permission.",
+        names.join("\n")
+    );
+    if names.contains(&SPLITWIRE) {
+        text.push_str(
+            "\n\nThe SplitWire-Turkey uninstaller also removes WireSock and sets your DNS \
+             settings back to automatic.",
+        );
+    }
+    let (answer, receiver) = channel();
+    thread::spawn(move || {
+        let _ = answer.send(dialog::confirm_removal(&text));
+    });
+    receiver
 }
 
 pub enum ReportChoice {

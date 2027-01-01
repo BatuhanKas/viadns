@@ -2,6 +2,10 @@
 
 #[cfg(target_os = "windows")]
 mod clipboard;
+#[cfg(target_os = "windows")]
+mod conflict_removal;
+#[cfg(any(target_os = "windows", test))]
+mod conflicts;
 mod daemon;
 #[cfg(target_os = "windows")]
 mod dialog;
@@ -46,6 +50,13 @@ fn main() {
         if let Ok(controller) = DaemonController::new() {
             controller.recover();
         }
+        return;
+    }
+
+    // Started by the running tray, after the user agreed to remove other bypass programs.
+    #[cfg(target_os = "windows")]
+    if std::env::args().any(|a| a == conflict_removal::REMOVE_FLAG) {
+        conflict_removal::remove_all();
         return;
     }
 
@@ -139,6 +150,15 @@ fn main() {
     let mut site_result: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
     #[cfg(target_os = "windows")]
     let mut star_answer: Option<std::sync::mpsc::Receiver<bool>> = None;
+    // Looked for once, so choosing Not Now stays quiet until ViaDNS is opened again.
+    #[cfg(target_os = "windows")]
+    let mut has_looked_for_conflicts = false;
+    #[cfg(target_os = "windows")]
+    let mut conflicts_found: Option<std::sync::mpsc::Receiver<Vec<&'static str>>> = None;
+    #[cfg(target_os = "windows")]
+    let mut conflicts_answer: Option<(Vec<&'static str>, std::sync::mpsc::Receiver<bool>)> = None;
+    #[cfg(target_os = "windows")]
+    let mut conflicts_result: Option<std::sync::mpsc::Receiver<String>> = None;
     // Asked once per version, so choosing No stays quiet until ViaDNS is opened again.
     #[cfg(target_os = "windows")]
     let mut asked_version: Option<String> = None;
@@ -416,6 +436,10 @@ fn main() {
             } else if !is_verified {
                 is_verified = true;
                 protection_rx = Some(controller.spawn_verify());
+                #[cfg(target_os = "windows")]
+                if !std::mem::replace(&mut has_looked_for_conflicts, true) {
+                    conflicts_found = Some(conflict_removal::spawn_detect());
+                }
             }
             if running != was_running {
                 was_running = running;
@@ -443,15 +467,45 @@ fn main() {
             }
         }
 
+        #[cfg(target_os = "windows")]
+        if let Some(Ok(names)) = conflicts_found.as_ref().map(|found| found.try_recv()) {
+            conflicts_found = None;
+            if !names.is_empty() {
+                let answer = prompts::ask_remove_conflicts(&names);
+                conflicts_answer = Some((names, answer));
+            }
+        }
+        #[cfg(target_os = "windows")]
+        if let Some((names, answer)) = conflicts_answer.take() {
+            match answer.try_recv() {
+                Ok(true) => {
+                    status_item.set_text("viadns — Removing other programs…");
+                    conflicts_result = Some(conflict_removal::spawn_remove(names));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    conflicts_answer = Some((names, answer));
+                }
+                Ok(false) | Err(_) => {}
+            }
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(Ok(message)) = conflicts_result.as_ref().map(|result| result.try_recv()) {
+            conflicts_result = None;
+            is_verified = false;
+            prompts::notify(message);
+        }
+
         if let Some(Ok(protection)) = protection_rx.as_ref().map(|result| result.try_recv()) {
             protection_rx = None;
             let text = format!("viadns — {}", protection.describe());
             let _ = tray.set_tooltip(Some(&text));
             status_item.set_text(text);
-            // Never on top of the question about an update.
+            // Never on top of another question.
             #[cfg(target_os = "windows")]
             if protection == Protection::Protected
                 && update_available.is_none()
+                && conflicts_found.is_none()
+                && conflicts_answer.is_none()
                 && controller.is_star_question_due()
             {
                 star_answer = Some(prompts::ask_star());
