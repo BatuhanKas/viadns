@@ -100,6 +100,7 @@ The apps cover everyday use. The `viadns` command line tool can do a bit more:
 | `viadns check example.com` | Find out why a site does not open |
 | `viadns exclude add example.com` | Leave a site alone. `remove` undoes it, `list` shows all |
 | `viadns report --open` | Open a prefilled problem report on GitHub |
+| `viadns verify` | Check that blocked sites open through the running ViaDNS |
 | `viadns doctor` | Check DNS, bypass, and Discord voice (UDP) |
 | `viadns bench` | Find your fastest DNS server |
 | `viadns update` | Install the latest release |
