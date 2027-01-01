@@ -11,6 +11,8 @@
 ![Rust](https://img.shields.io/badge/built%20with-Rust-C93A7C?labelColor=1D1024)
 [![License](https://img.shields.io/github/license/BatuhanKas/viadns?labelColor=1D1024&color=FF6B6B)](LICENSE)
 
+If ViaDNS helps you, a ⭐ helps other people find it.
+
 [Install](#install) · [How it works](#how-it-works) · [Commands](#commands) · [FAQ](#faq)
 
 </div>
