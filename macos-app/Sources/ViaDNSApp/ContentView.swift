@@ -7,37 +7,34 @@ struct ContentView: View {
         VStack(spacing: 12) {
             headerCard
 
-            if let version = model.availableUpdate {
-                updateBanner(version)
-            }
-
-            if let error = model.lastError {
-                errorBanner(error)
-            }
-
             tabBar
 
             Group {
                 switch model.selectedTab {
                 case .control:
-                    ScrollView { controlTab }
+                    controlTab
                 case .settings:
-                    ScrollView { settingsTab }
+                    settingsTab
                 case .diagnostics:
                     diagnosticsTab
                 case .logs:
                     logsTab
                 }
             }
-            .scrollBounceBehavior(.basedOnSize)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .overlay(alignment: .bottom) {
+                if let error = model.lastError {
+                    errorBanner(error)
+                }
+            }
 
             Divider()
             footerBar
         }
         .padding(14)
         // The menu bar window keeps the size it opened with, so a taller tab would cover the footer.
-        .frame(width: 356, height: 440)
+        // Everything that comes and goes must therefore not change the height of a tab.
+        .frame(width: 356, height: 464)
         .background(.ultraThinMaterial)
     }
 
@@ -125,30 +122,6 @@ struct ContentView: View {
             )
     }
 
-    private func updateBanner(_ version: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "arrow.down.circle.fill")
-                .foregroundStyle(.indigo)
-                .font(.caption)
-            Text("Update available: v\(version)")
-                .font(.caption.weight(.medium))
-            Spacer()
-            Button("Update") {
-                model.installUpdate()
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.indigo)
-            .controlSize(.mini)
-            .disabled(model.isBusy)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.indigo.opacity(0.14))
-        )
-    }
-
     private func errorBanner(_ message: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -170,8 +143,9 @@ struct ContentView: View {
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.orange.opacity(0.12))
+                .fill(Color.orange.opacity(0.18))
         )
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var controlTab: some View {
@@ -215,6 +189,13 @@ struct ContentView: View {
                     }
                     .toggleStyle(.switch)
                     .disabled(model.isRunning)
+
+                    if !model.globalBypass {
+                        TextField("Extra sites: roblox.com, twitch.tv", text: $model.extraDomains)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                            .disabled(model.isRunning)
+                    }
                 }
             }
 
@@ -264,20 +245,6 @@ struct ContentView: View {
                 }
             }
 
-            if !model.globalBypass {
-                card {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Extra Selective Domains (comma separated)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField("roblox.com, twitch.tv", text: $model.extraDomains)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.caption)
-                            .disabled(model.isRunning)
-                    }
-                }
-            }
-
             excludedSitesCard
 
             card {
@@ -320,9 +287,13 @@ struct ContentView: View {
     private var excludedSitesCard: some View {
         card {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Excluded Sites (ViaDNS leaves these alone)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text("Excluded Sites (left alone)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    excludedSitesMenu
+                }
                 HStack(spacing: 8) {
                     TextField("example.com", text: $model.newExcludedSite)
                         .textFieldStyle(.roundedBorder)
@@ -333,27 +304,22 @@ struct ContentView: View {
                     .disabled(model.newExcludedSite.isEmpty)
                 }
                 .controlSize(.small)
+            }
+        }
+    }
 
-                ForEach(model.excludedSites, id: \.self) { site in
-                    HStack {
-                        Text(site)
-                            .font(.caption)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                        Button {
-                            model.includeSite(site)
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .help("Use ViaDNS for \(site) again")
-                        .accessibilityLabel("Remove \(site)")
-                    }
+    private var excludedSitesMenu: some View {
+        Menu(model.excludedSites.isEmpty ? "None" : "\(model.excludedSites.count) excluded") {
+            ForEach(model.excludedSites, id: \.self) { site in
+                Button("Remove \(site)") {
+                    model.includeSite(site)
                 }
             }
         }
+        .menuStyle(.borderlessButton)
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(model.excludedSites.isEmpty)
     }
 
     private var diagnosticsTab: some View {
@@ -469,6 +435,13 @@ struct ContentView: View {
                 Text("Working…")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+            } else if let version = model.availableUpdate {
+                Button("Update to v\(version)") {
+                    model.installUpdate()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.indigo)
+                .controlSize(.mini)
             } else {
                 Text(model.isRunning ? "Running" : "Idle")
                     .font(.caption2)
