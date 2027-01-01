@@ -251,6 +251,28 @@ pub(crate) mod win_proxy {
         }
     }
 
+    /// Windows does not let Store apps connect to this computer, so they cannot use the proxy of
+    /// viadns. Nothing here is blocked, so the Microsoft Store and its sign-in go around it.
+    const STORE_EXCEPTIONS: &str = "*.microsoft.com;*.s-microsoft.com;*.live.com;*.windows.com;\
+        *.windowsupdate.com;*.microsoftonline.com;*.msauth.net;*.msftauth.net;*.xbox.com;\
+        *.xboxlive.com";
+
+    pub fn add_store_exceptions(existing: &str) -> String {
+        let own = remove_store_exceptions(existing);
+        if own.is_empty() {
+            STORE_EXCEPTIONS.to_string()
+        } else {
+            format!("{own};{STORE_EXCEPTIONS}")
+        }
+    }
+
+    /// Gives back the list as the user had it, even if it contains some of the same addresses.
+    pub fn remove_store_exceptions(existing: &str) -> &str {
+        existing
+            .strip_suffix(STORE_EXCEPTIONS)
+            .map_or(existing, |own| own.strip_suffix(';').unwrap_or(own))
+    }
+
     fn parse_host_port(entry: &str) -> Option<(&str, &str)> {
         if let Some(rest) = entry.strip_prefix('[') {
             return rest.split_once("]:");
@@ -395,5 +417,17 @@ mod tests {
             }
         );
         assert!(!linux_proxy::parse_gsettings_https("'none'", "'127.0.0.1'", "8080").enabled);
+    }
+
+    #[test]
+    fn adds_store_exceptions_once_and_gives_back_the_list_of_the_user() {
+        for own in ["", "localhost;<local>", "*.live.com;*.xboxlive.com"] {
+            let added = win_proxy::add_store_exceptions(own);
+            assert!(added.starts_with(own));
+            assert!(added.contains("*.microsoft.com;") && !added.contains(char::is_whitespace));
+            assert_eq!(win_proxy::add_store_exceptions(&added), added);
+            assert_eq!(win_proxy::remove_store_exceptions(&added), own);
+            assert_eq!(win_proxy::remove_store_exceptions(own), own);
+        }
     }
 }

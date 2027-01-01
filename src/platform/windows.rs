@@ -7,10 +7,14 @@ use windows_sys::Win32::Networking::WinInet::{
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
 
-use super::win_proxy::{parse_https_proxy, remove_https_entry, upsert_https_entry};
+use super::win_proxy::{
+    add_store_exceptions, parse_https_proxy, remove_https_entry, remove_store_exceptions,
+    upsert_https_entry,
+};
 use super::ProxyState;
 
 const INTERNET_SETTINGS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+const VIADNS_HOST: &str = "127.0.0.1";
 const PROXY_OVERRIDE_DEFAULT: &str = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
 
 pub fn resolve_target(explicit: Option<&str>) -> Result<String> {
@@ -37,9 +41,16 @@ pub fn set_https_proxy(_target: &str, host: &str, port: u16) -> Result<()> {
     };
     let updated = upsert_https_entry(&existing, host, port);
     key.set_value("ProxyServer", &updated)?;
-    if key.get_value::<String, _>("ProxyOverride").is_err() {
-        key.set_value("ProxyOverride", &PROXY_OVERRIDE_DEFAULT.to_string())?;
-    }
+    let exceptions = key
+        .get_value::<String, _>("ProxyOverride")
+        .unwrap_or_else(|_| PROXY_OVERRIDE_DEFAULT.to_string());
+    // Also called to give back the proxy the user had before.
+    let exceptions = if host == VIADNS_HOST {
+        add_store_exceptions(&exceptions)
+    } else {
+        remove_store_exceptions(&exceptions).to_string()
+    };
+    key.set_value("ProxyOverride", &exceptions)?;
     key.set_value("ProxyEnable", &1u32)?;
     notify_wininet();
     Ok(())
@@ -58,6 +69,10 @@ pub fn disable_https_proxy(_target: &str) -> Result<()> {
             let _ = key.delete_value("ProxyServer");
             key.set_value("ProxyEnable", &0u32)?;
         }
+    }
+    if let Ok(exceptions) = key.get_value::<String, _>("ProxyOverride") {
+        let own = remove_store_exceptions(&exceptions).to_string();
+        key.set_value("ProxyOverride", &own)?;
     }
     notify_wininet();
     Ok(())
