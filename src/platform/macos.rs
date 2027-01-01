@@ -29,6 +29,22 @@ pub fn resolve_target(explicit: Option<&str>) -> Result<String> {
         .ok_or_else(|| anyhow!("no enabled macOS network services found"))
 }
 
+/// The service in use comes first. The others are included because macOS keeps a proxy per
+/// service, so switching from Wi-Fi to a cable would otherwise leave viadns behind.
+pub fn resolve_targets(explicit: Option<&str>) -> Result<Vec<String>> {
+    let active = resolve_target(explicit)?;
+    let mut targets = vec![active.clone()];
+    if explicit.is_none() {
+        let order = run_networksetup(&["-listnetworkserviceorder"]).unwrap_or_default();
+        targets.extend(
+            parse_device_services(&order)
+                .into_iter()
+                .filter(|service| *service != active),
+        );
+    }
+    Ok(targets)
+}
+
 pub fn get_https_proxy(service: &str) -> Result<ProxyState> {
     let output = run_networksetup(&["-getsecurewebproxy", service])?;
     parse_secure_web_proxy(&output)
@@ -71,6 +87,28 @@ pub fn parse_network_services(output: &str) -> Vec<String> {
         })
         .map(ToOwned::to_owned)
         .collect()
+}
+
+/// Enabled services that belong to a network device. VPNs have none and may need their own proxy.
+pub fn parse_device_services(order: &str) -> Vec<String> {
+    let mut services = Vec::new();
+    let mut name = None;
+    for line in order.lines().map(str::trim) {
+        if let Some((_, device)) = line
+            .strip_prefix("(Hardware Port:")
+            .and_then(|port| port.split_once("Device:"))
+        {
+            let has_device = !device.trim_end_matches(')').trim().is_empty();
+            services.extend(name.take().filter(|_| has_device));
+        } else if let Some((position, service)) = line
+            .strip_prefix('(')
+            .and_then(|line| line.split_once(") "))
+        {
+            // Disabled services have an asterisk instead of a number.
+            name = position.parse::<u32>().ok().map(|_| service.to_string());
+        }
+    }
+    services
 }
 
 pub fn parse_secure_web_proxy(output: &str) -> Option<ProxyState> {
@@ -123,6 +161,28 @@ Wi-Fi
 Ethernet
 ";
         assert_eq!(parse_network_services(sample), vec!["Wi-Fi", "Ethernet"]);
+    }
+
+    #[test]
+    fn finds_enabled_services_with_a_device() {
+        let order = "\
+An asterisk (*) denotes that a network service is disabled.
+(1) USB 10/100/1000 LAN (2)
+(Hardware Port: USB 10/100/1000 LAN, Device: en7)
+
+(*) Thunderbolt Bridge
+(Hardware Port: Thunderbolt Bridge, Device: bridge0)
+
+(2) Work VPN
+(Hardware Port: com.example.vpn, Device: )
+
+(3) Wi-Fi
+(Hardware Port: Wi-Fi, Device: en0)
+";
+        assert_eq!(
+            parse_device_services(order),
+            vec!["USB 10/100/1000 LAN (2)", "Wi-Fi"]
+        );
     }
 
     #[test]

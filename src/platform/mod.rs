@@ -26,9 +26,15 @@ pub struct ProxyState {
     pub port: u16,
 }
 
+/// What the proxy of a target was before viadns changed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedProxy {
+    pub target: String,
+    pub previous: ProxyState,
+}
+
 pub struct ProxyGuard {
-    target: String,
-    previous: ProxyState,
+    saved: Vec<SavedProxy>,
     restored: bool,
 }
 
@@ -45,7 +51,8 @@ impl ProxyState {
 }
 
 impl ProxyGuard {
-    pub fn enable(target: &str, host: &str, port: u16) -> Result<Self> {
+    /// Takes over all targets. Only the first one, which is in use, has to succeed.
+    pub fn enable(targets: &[String], host: &str, port: u16) -> Result<Self> {
         let store = Store::open()?;
         let _lock = store.lock()?;
 
@@ -59,27 +66,45 @@ impl ProxyGuard {
         if let Err(err) = recovery::repair(&store, Some((host, port))) {
             warn!(error = %err, "failed to repair the system proxy from the last run");
         }
-        let mut previous = get_https_proxy(target)?;
-        // Never snapshot our own proxy endpoint as the restore target,
-        // otherwise stopping viadns leaves the OS pointing at a closed port.
-        if previous.points_to(host, port) {
-            previous = ProxyState::DISABLED;
+        let mut saved = Vec::new();
+        for (index, target) in targets.iter().enumerate() {
+            match get_https_proxy(target) {
+                // Never snapshot our own proxy endpoint as the restore target,
+                // otherwise stopping viadns leaves the OS pointing at a closed port.
+                Ok(state) => saved.push(SavedProxy {
+                    target: target.clone(),
+                    previous: if state.points_to(host, port) {
+                        ProxyState::DISABLED
+                    } else {
+                        state
+                    },
+                }),
+                Err(err) if index == 0 => return Err(err),
+                Err(err) => warn!(target, error = %err, "skipping this network"),
+            }
         }
+        let (active, others) = saved
+            .split_first()
+            .ok_or_else(|| anyhow!("no network to protect"))?;
 
         store.save(&Record {
-            target: target.to_string(),
             host: host.to_string(),
             port,
-            previous: previous.clone(),
+            active: active.clone(),
+            others: others.to_vec(),
         })?;
         if let Err(err) = login_repair::install() {
             warn!(error = %err, "failed to schedule the proxy repair at login");
         }
-        set_https_proxy(target, host, port)?;
-        info!(target, host, port, "enabled system HTTPS proxy");
+        set_https_proxy(&active.target, host, port)?;
+        for SavedProxy { target, .. } in others {
+            if let Err(err) = set_https_proxy(target, host, port) {
+                warn!(target, error = %err, "failed to protect this network");
+            }
+        }
+        info!(?targets, host, port, "enabled system HTTPS proxy");
         Ok(Self {
-            target: target.to_string(),
-            previous,
+            saved,
             restored: false,
         })
     }
@@ -90,13 +115,20 @@ impl ProxyGuard {
         }
         self.restored = true;
 
-        match recovery::finish(|| apply_https_proxy(&self.target, &self.previous)) {
-            Ok(()) => info!(target = %self.target, "restored system HTTPS proxy"),
-            Err(err) => {
-                warn!(target = %self.target, error = %err, "failed to restore system HTTPS proxy")
-            }
+        match recovery::finish(|| restore_all(&self.saved)) {
+            Ok(()) => info!("restored system HTTPS proxy"),
+            Err(err) => warn!(error = %err, "failed to restore system HTTPS proxy"),
         }
     }
+}
+
+/// Goes through all of them even if one fails, and returns the first error.
+pub fn restore_all<'a>(saved: impl IntoIterator<Item = &'a SavedProxy>) -> Result<()> {
+    let mut result = Ok(());
+    for SavedProxy { target, previous } in saved {
+        result = result.and(apply_https_proxy(target, previous));
+    }
+    result
 }
 
 impl Drop for ProxyGuard {
@@ -107,6 +139,14 @@ impl Drop for ProxyGuard {
 
 pub fn resolve_target(explicit: Option<&str>) -> Result<String> {
     imp::resolve_target(explicit)
+}
+
+/// Every place where the proxy has to be set. The first one is in use right now.
+pub fn resolve_targets(explicit: Option<&str>) -> Result<Vec<String>> {
+    #[cfg(target_os = "macos")]
+    return imp::resolve_targets(explicit);
+    #[cfg(not(target_os = "macos"))]
+    return Ok(vec![resolve_target(explicit)?]);
 }
 
 pub fn get_https_proxy(target: &str) -> Result<ProxyState> {
@@ -122,7 +162,7 @@ pub fn disable_https_proxy(target: &str) -> Result<()> {
 }
 
 /// Sets the proxy to a saved state, or turns it off if there was none.
-pub fn apply_https_proxy(target: &str, state: &ProxyState) -> Result<()> {
+fn apply_https_proxy(target: &str, state: &ProxyState) -> Result<()> {
     if state.enabled && !state.server.is_empty() && state.port > 0 {
         set_https_proxy(target, &state.server, state.port)
     } else {

@@ -268,9 +268,9 @@ async fn main() -> Result<()> {
             // the same time asks whether viadns is there.
             let task = tokio::spawn(server.run());
             if cli.system_proxy {
-                let target = platform::resolve_target(cli.service.as_deref())?;
+                let targets = platform::resolve_targets(cli.service.as_deref())?;
                 proxy_guard = Some(ProxyGuard::enable(
-                    &target,
+                    &targets,
                     &addr.ip().to_string(),
                     addr.port(),
                 )?);
@@ -396,7 +396,7 @@ async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usi
         }
         Commands::ProxyOff { service } => {
             let target = platform::resolve_target(service.as_deref())?;
-            recovery::finish(|| platform::disable_https_proxy(&target))?;
+            recovery::turn_off(&target)?;
             info!(%target, "disabled system HTTPS proxy");
             Ok(())
         }

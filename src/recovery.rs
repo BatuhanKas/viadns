@@ -3,6 +3,7 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
+use std::iter;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,7 +12,7 @@ use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-use crate::platform::{self, ProxyState};
+use crate::platform::{self, SavedProxy};
 use crate::proxy::METHOD_NOT_ALLOWED;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
@@ -20,10 +21,27 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 /// Written before the system proxy is changed and deleted once it is restored.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
-    pub target: String,
     pub host: String,
     pub port: u16,
-    pub previous: ProxyState,
+    /// Flattened because versions up to 1.2.9 only stored this one.
+    #[serde(flatten)]
+    pub active: SavedProxy,
+    #[serde(default)]
+    pub others: Vec<SavedProxy>,
+}
+
+impl Record {
+    /// The targets that still use the proxy address of this record.
+    fn in_use(&self) -> Vec<&SavedProxy> {
+        iter::once(&self.active)
+            .chain(&self.others)
+            .filter(|saved| {
+                // Fails for a network adapter that was removed since.
+                platform::get_https_proxy(&saved.target)
+                    .is_ok_and(|state| state.points_to(&self.host, self.port))
+            })
+            .collect()
+    }
 }
 
 pub struct Store {
@@ -87,14 +105,14 @@ pub fn repair(store: &Store, own: Option<(&str, u16)>) -> Result<()> {
     let Some(record) = store.load() else {
         return Ok(());
     };
-    let current = platform::get_https_proxy(&record.target)?;
-    if current.points_to(&record.host, record.port) {
+    let left_behind = record.in_use();
+    if !left_behind.is_empty() {
         let endpoint = (record.host.as_str(), record.port);
         if own != Some(endpoint) && is_viadns(&record.host, record.port) {
             return Ok(());
         }
-        platform::apply_https_proxy(&record.target, &record.previous)?;
-        info!(target = %record.target, "repaired system proxy left behind by viadns");
+        platform::restore_all(left_behind)?;
+        info!("repaired system proxy left behind by viadns");
     }
     login_repair::remove();
     store.clear()
@@ -108,6 +126,16 @@ pub fn finish(change: impl FnOnce() -> Result<()>) -> Result<()> {
     change()?;
     login_repair::remove();
     store?.clear()
+}
+
+/// Turns the proxy off on request, including the other networks viadns took over.
+pub fn turn_off(target: &str) -> Result<()> {
+    finish(|| {
+        if let Some(record) = Store::open().ok().and_then(|store| store.load()) {
+            platform::restore_all(record.in_use())?;
+        }
+        platform::disable_https_proxy(target)
+    })
 }
 
 /// Asks whatever listens there instead of only connecting, because another program may have taken
@@ -234,20 +262,25 @@ pub mod login_repair {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::ProxyState;
 
     #[test]
     fn stores_and_clears_the_previous_proxy() {
         let dir = env::temp_dir().join(format!("viadns-recovery-{}", std::process::id()));
         let store = Store::at(dir.clone()).unwrap();
-        let record = Record {
-            target: "Wi-Fi".to_string(),
-            host: "127.0.0.1".to_string(),
-            port: 8080,
+        let saved = |target: &str| SavedProxy {
+            target: target.to_string(),
             previous: ProxyState {
                 enabled: true,
                 server: "10.0.0.9".to_string(),
                 port: 3128,
             },
+        };
+        let record = Record {
+            host: "127.0.0.1".to_string(),
+            port: 8080,
+            active: saved("Wi-Fi"),
+            others: vec![saved("Ethernet")],
         };
 
         assert_eq!(store.load(), None);
@@ -257,6 +290,16 @@ mod tests {
         store.clear().unwrap();
         assert_eq!(store.load(), None);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_records_of_older_versions() {
+        let old = r#"{"target":"Wi-Fi","host":"127.0.0.1","port":8080,
+            "previous":{"enabled":false,"server":"","port":0}}"#;
+        let record: Record = serde_json::from_str(old).unwrap();
+        assert_eq!(record.active.target, "Wi-Fi");
+        assert_eq!(record.port, 8080);
+        assert!(record.others.is_empty());
     }
 
     #[test]
