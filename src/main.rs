@@ -13,6 +13,7 @@ mod service;
 mod site_check;
 mod updater;
 mod upstream;
+mod verify;
 
 use std::future;
 use std::net::SocketAddr;
@@ -123,6 +124,8 @@ enum Commands {
         /// Address of the site, such as example.com or a full URL
         site: String,
     },
+    /// Check that usually blocked sites open through the running viadns
+    Verify,
     /// Manage sites that viadns leaves alone
     Exclude {
         #[command(subcommand)]
@@ -189,7 +192,12 @@ async fn main() -> Result<()> {
 
     // The apps show or read the output of these as it is, so it must not contain log lines.
     let default_level = match cli.command {
-        Some(Commands::Check { .. } | Commands::Exclude { .. } | Commands::Report { .. }) => "off",
+        Some(
+            Commands::Check { .. }
+            | Commands::Exclude { .. }
+            | Commands::Report { .. }
+            | Commands::Verify,
+        ) => "off",
         _ => "info",
     };
     let filter =
@@ -431,6 +439,7 @@ async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usi
             }
             Ok(())
         }
+        Commands::Verify => verify::run().await,
         Commands::Report { details, open } => report::run(&details, open),
         Commands::Bench { domain, rounds } => {
             diagnostics::run_bench(upstreams, &domain, rounds).await

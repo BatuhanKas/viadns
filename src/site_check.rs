@@ -26,7 +26,7 @@ const PAGE_TIMEOUT: Duration = Duration::from_secs(8);
 const ISSUES_URL: &str = "https://github.com/BatuhanKas/viadns/issues";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Outcome {
+pub enum Outcome {
     Opened,
     /// The connection got through, but to a server without a valid certificate for the site.
     BadCertificate,
@@ -90,7 +90,8 @@ async fn check(host: &str, upstreams: &[String], chunk_size: usize) -> Result<Ve
     let Ok((answer, _, _)) = pool.resolve(&query).await else {
         return Ok(Verdict::Offline);
     };
-    let normal = open(host, client().no_proxy().build()?);
+    let normal_client = client().no_proxy().build()?;
+    let normal = open(host, &normal_client);
     let Some(ip) = extract_first_ipv4(&answer) else {
         return Ok(match normal.await {
             Outcome::Failed => Verdict::NotFound,
@@ -176,7 +177,7 @@ fn describe(host: &str, verdict: &Verdict) -> String {
     }
 }
 
-fn client() -> ClientBuilder {
+pub fn client() -> ClientBuilder {
     Client::builder()
         .use_rustls_tls()
         .redirect(Policy::none())
@@ -185,7 +186,8 @@ fn client() -> ClientBuilder {
 
 async fn open_at(host: &str, ip: Ipv4Addr) -> Result<Outcome> {
     let addr = SocketAddr::new(IpAddr::V4(ip), 443);
-    Ok(open(host, client().no_proxy().resolve(host, addr).build()?).await)
+    let client = client().no_proxy().resolve(host, addr).build()?;
+    Ok(open(host, &client).await)
 }
 
 /// Runs the real proxy on a free port, so the result matches what apps get.
@@ -202,13 +204,13 @@ async fn open_through_viadns(host: &str, pool: Arc<DohPool>, chunk_size: usize) 
     );
     let client = client().proxy(Proxy::all(address)?).build()?;
     tokio::select! {
-        outcome = open(host, client) => Ok(outcome),
+        outcome = open(host, &client) => Ok(outcome),
         result = proxy.run() => Err(result.err().unwrap_or_else(|| anyhow!("proxy stopped"))),
     }
 }
 
 /// Any HTTP response counts, because even an error page means the site was reached.
-async fn open(host: &str, client: Client) -> Outcome {
+pub async fn open(host: &str, client: &Client) -> Outcome {
     match client.get(format!("https://{host}/")).send().await {
         Ok(_) => Outcome::Opened,
         Err(err) if is_certificate_error(&err) => Outcome::BadCertificate,
