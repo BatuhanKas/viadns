@@ -2,17 +2,21 @@
 
 use std::env;
 use std::fs;
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{bail, Result};
 use reqwest::{Proxy, StatusCode, Url};
 
 use crate::browser;
 use crate::exclusions;
-use crate::methods;
+use crate::methods::{self, DISCORD_HOSTS};
 use crate::platform;
+use crate::proxy::{ACTIVITY_ANSWER, ACTIVITY_REQUEST};
 use crate::recovery::is_viadns;
-use crate::site_check::client;
+use crate::site_check::{client, describe_attempt};
 use crate::verify::running_proxy;
 
 const NEW_ISSUE_URL: &str = "https://github.com/BatuhanKas/viadns/issues/new";
@@ -20,16 +24,111 @@ const NEW_ISSUE_URL: &str = "https://github.com/BatuhanKas/viadns/issues/new";
 const RELAY_URL: &str = "https://viadns-report.batuhannkas.workers.dev/report";
 // Browsers and Windows limit the length of an address.
 const MAX_DETAILS_CHARS: usize = 800;
+/// The relay does not accept more.
+const MAX_REPORT_BYTES: usize = 3000;
+const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Nothing is sent: `open` shows the report on GitHub, where the user decides to submit it or not.
 pub async fn run(details: &str, open: bool, upstreams: &[String]) -> Result<()> {
-    let methods = methods::summary(upstreams).await;
-    let report = compose(&system_name(), &protection_status(), &methods, details);
+    let proxy = running_proxy();
+    // First, so that the tests below do not count.
+    let connections = activity(proxy.as_deref());
+    let (methods, with_viadns) =
+        tokio::join!(methods::summary(upstreams), try_discord(proxy.as_deref()));
+    // Afterwards, because some networks block a server for a while after seeing its name.
+    let without_viadns = try_discord(None).await?;
+    let with_viadns = if proxy.is_some() {
+        with_viadns?
+    } else {
+        vec!["ViaDNS is off".to_string(); DISCORD_HOSTS.len()]
+    };
+    // Hosts with the same result share a line, because the report has to fit on the screen.
+    let mut results: Vec<(String, Vec<&str>)> = Vec::new();
+    for (host, (without, with)) in DISCORD_HOSTS
+        .into_iter()
+        .zip(without_viadns.iter().zip(&with_viadns))
+    {
+        let result = format!("{without} / {with}");
+        match results.iter_mut().find(|(known, _)| *known == result) {
+            Some((_, hosts)) => hosts.push(host),
+            None => results.push((result, vec![host])),
+        }
+    }
+    let results: Vec<String> = results
+        .into_iter()
+        .map(|(result, hosts)| format!("{result}: {}", hosts.join(", ")))
+        .collect();
+
+    let report = compose(
+        &[
+            ("ViaDNS", env!("CARGO_PKG_VERSION").to_string()),
+            (
+                "System",
+                format!("{} ({})", system_name(), env::consts::ARCH),
+            ),
+            ("Protection", protection_status()),
+            ("Excluded sites", exclusions::list().len().to_string()),
+            ("Discord app", discord_app_status().to_string()),
+            ("Discord opens with", methods),
+            (
+                "Discord without / with ViaDNS",
+                format!("\n{}", results.join("\n")),
+            ),
+            (
+                "Connections since ViaDNS started",
+                format!("\n{connections}"),
+            ),
+        ],
+        details,
+    );
     println!("{report}");
     if open {
         browser::open(&issue_url(&report)?)?;
     }
     Ok(())
+}
+
+/// Opens the Discord hosts the way an app does, through the proxy if there is one.
+async fn try_discord(proxy: Option<&str>) -> Result<Vec<String>> {
+    let client = match proxy {
+        Some(proxy) => client().proxy(Proxy::all(proxy)?),
+        None => client().no_proxy(),
+    }
+    .build()?;
+    let [a, b, c, d, e] = DISCORD_HOSTS.map(|host| describe_attempt(host, &client));
+    let (a, b, c, d, e) = tokio::join!(a, b, c, d, e);
+    Ok(vec![a, b, c, d, e])
+}
+
+/// What the running viadns remembers about its connections.
+fn activity(proxy: Option<&str>) -> String {
+    proxy
+        .and_then(|proxy| ask_activity(proxy.trim_start_matches("http://")).ok())
+        .and_then(|answer| answer.strip_prefix(ACTIVITY_ANSWER).map(ToOwned::to_owned))
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn ask_activity(address: &str) -> io::Result<String> {
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(ACTIVITY_TIMEOUT))?;
+    stream.write_all(ACTIVITY_REQUEST)?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    Ok(answer)
+}
+
+fn discord_app_status() -> &'static str {
+    let process = if cfg!(target_os = "windows") {
+        output_of("tasklist", &["/NH", "/FI", "IMAGENAME eq Discord.exe"])
+            .filter(|list| list.contains("Discord.exe"))
+    } else {
+        output_of("pgrep", &["-x", "Discord"])
+    };
+    if process.is_some() {
+        "running"
+    } else {
+        "not running"
+    }
 }
 
 /// Sends exactly this text to the developer.
@@ -55,21 +154,23 @@ pub async fn send(report: &str) -> Result<()> {
     bail!("the report could not be sent, check your internet connection")
 }
 
-fn compose(system: &str, protection: &str, methods: &str, details: &str) -> String {
-    let mut report = format!(
-        "ViaDNS: {}\nSystem: {system} ({})\nProtection: {protection}\nExcluded sites: {}\n\
-         Discord opens with: {methods}",
-        env!("CARGO_PKG_VERSION"),
-        env::consts::ARCH,
-        exclusions::list().len()
-    );
+fn compose(facts: &[(&str, String)], details: &str) -> String {
+    let mut report: String = facts
+        .iter()
+        .map(|(name, value)| match value.strip_prefix('\n') {
+            Some(lines) => format!("\n{name}:\n{lines}\n"),
+            None => format!("{name}: {value}\n"),
+        })
+        .collect();
     let details = hide_user_name(details.trim());
     if !details.is_empty() {
-        let details: String = details.chars().take(MAX_DETAILS_CHARS).collect();
-        report.push_str("\n\n");
-        report.push_str(&details);
+        report.push('\n');
+        report.extend(details.chars().take(MAX_DETAILS_CHARS));
     }
-    report
+    while report.len() > MAX_REPORT_BYTES {
+        report.pop();
+    }
+    report.trim_end().to_string()
 }
 
 /// Error messages can contain paths, and those contain the name of the user.
@@ -142,13 +243,19 @@ mod tests {
             .or_else(|_| env::var("USERPROFILE"))
             .unwrap();
         let details = format!("cannot open {home}/x\n{}", "a".repeat(5000));
-        let report = compose("TestOS 1", "on (port 8080)", "records", &details);
-        assert!(report.contains("System: TestOS 1 ("));
-        assert!(report.contains("Protection: on (port 8080)"));
-        assert!(report.contains("Discord opens with: records\n"));
+        let report = compose(
+            &[
+                ("System", "TestOS 1".to_string()),
+                ("Hosts", "\na: b".to_string()),
+            ],
+            &details,
+        );
+        assert!(report.starts_with("System: TestOS 1\n\nHosts:\na: b\n\ncannot open"));
         assert!(report.contains("cannot open ~/x"));
         assert!(!report.contains(&home));
         assert!(report.len() < 1100);
+        let long = compose(&[("Long", "ş".repeat(5000))], "");
+        assert!(long.len() <= MAX_REPORT_BYTES && long.ends_with('ş'));
     }
 
     #[test]

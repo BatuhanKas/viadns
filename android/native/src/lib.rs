@@ -1,4 +1,7 @@
 #[allow(dead_code)]
+#[path = "../../../src/activity.rs"]
+mod activity;
+#[allow(dead_code)]
 #[path = "../../../src/cache.rs"]
 mod cache;
 #[allow(dead_code)]

@@ -23,6 +23,7 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 // Long enough for the proxy to give up on a split ClientHello and retry with an intact one.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_ERROR_CHARS: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -215,6 +216,20 @@ pub async fn open(host: &str, client: &Client) -> Outcome {
         Err(err) if is_certificate_error(&err) => Outcome::BadCertificate,
         Err(_) => Outcome::Failed,
     }
+}
+
+/// Like `open`, in words for a problem report: the innermost cause is the useful one.
+pub async fn describe_attempt(host: &str, client: &Client) -> String {
+    let err = match client.get(format!("https://{host}/")).send().await {
+        Ok(_) => return "opened".to_string(),
+        Err(err) if err.is_timeout() => return "no answer".to_string(),
+        Err(err) => err,
+    };
+    let mut cause: &dyn Error = &err;
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    cause.to_string().chars().take(MAX_ERROR_CHARS).collect()
 }
 
 fn is_certificate_error(err: &reqwest::Error) -> bool {

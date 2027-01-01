@@ -351,7 +351,16 @@ final class ViaDNSViewModel: ObservableObject {
         let alert = NSAlert()
         alert.messageText = "Send this report?"
         alert.informativeText =
-            "\(report)\n\nIt goes to the developer of ViaDNS, together with the name of your internet provider and your country."
+            "It goes to the developer of ViaDNS, together with the name of your internet provider and your country."
+        let scrollView = NSTextView.scrollableTextView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 420, height: 260)
+        scrollView.borderType = .lineBorder
+        if let textView = scrollView.documentView as? NSTextView {
+            textView.string = report
+            textView.isEditable = false
+            textView.textContainerInset = NSSize(width: 4, height: 6)
+        }
+        alert.accessoryView = scrollView
         alert.addButton(withTitle: "Send")
         alert.addButton(withTitle: "Copy")
         alert.addButton(withTitle: "Cancel")

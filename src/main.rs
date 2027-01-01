@@ -1,3 +1,4 @@
+mod activity;
 mod browser;
 mod cache;
 mod config;

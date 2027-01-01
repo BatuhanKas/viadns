@@ -10,7 +10,7 @@ use tokio::time::timeout;
 
 use crate::cache::DnsCache;
 use crate::config::Config;
-use crate::dpi::find_client_hello_sni;
+use crate::dpi::{disguise_host_header, find_client_hello_sni};
 use crate::proxy::{send_client_hello, MethodMemory};
 use crate::server::handle_query;
 use crate::tun::TunDevice;
@@ -21,6 +21,7 @@ const MTU: u16 = 1500;
 const DNS_ADDR: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 111, 222, 2));
 
 const DNS_PORT: u16 = 53;
+const HTTP_PORT: u16 = 80;
 const QUIC_PORT: u16 = 443;
 const DOH_TIMEOUT: Duration = Duration::from_millis(2500);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -110,6 +111,9 @@ impl Tunnel {
                     send_client_hello(upstream, &host, &first, 1, &self.memory).await?;
                 app.write_all(&response).await?;
             } else {
+                if peer.port() == HTTP_PORT {
+                    disguise_host_header(&mut first);
+                }
                 upstream.write_all(&first).await?;
             }
         }

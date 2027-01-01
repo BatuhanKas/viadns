@@ -15,8 +15,9 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
+use crate::activity::Activity;
 use crate::cache::DnsCache;
-use crate::dpi::{split_tls_record, write_fragmented, DomainMatcher, Method};
+use crate::dpi::{disguise_host_header, split_tls_record, write_fragmented, DomainMatcher, Method};
 use crate::upstream::DohPool;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -30,6 +31,7 @@ const RETRY_SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const SEARCH_DELAY: Duration = Duration::from_secs(2);
 const MAX_REMEMBERED_HOSTS: usize = 4096;
 const TLS_RECORD_HANDSHAKE: u8 = 0x16;
+const HTTP_PORT: u16 = 80;
 const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 /// Tried in this order, so that viadns usually gets the same port again and apps that remember
 /// the proxy address keep working.
@@ -37,6 +39,10 @@ const FALLBACK_PORTS: [u16; 4] = [18080, 28080, 38080, 48080];
 /// The answer to anything that is not a proxy request. Also how viadns recognizes itself.
 pub const METHOD_NOT_ALLOWED: &[u8] =
     b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n";
+/// Asks the running viadns for its `Activity`. Websites cannot send this method to a local address.
+pub const ACTIVITY_REQUEST: &[u8] = b"VIADNS /activity HTTP/1.1\r\n\r\n";
+/// What comes before the text in the answer to `ACTIVITY_REQUEST`.
+pub const ACTIVITY_ANSWER: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
 const CONNECT_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
 /// Which method to start with. Forgotten when viadns stops, because networks change.
@@ -158,6 +164,7 @@ impl ProxyServer {
 
     pub async fn run(self) -> Result<()> {
         let memory = Arc::new(MethodMemory::default());
+        let activity = Arc::new(Activity::default());
 
         loop {
             match self.listener.accept().await {
@@ -166,6 +173,7 @@ impl ProxyServer {
                     let cache = Arc::clone(&self.cache);
                     let matcher = Arc::clone(&self.matcher);
                     let memory = Arc::clone(&memory);
+                    let activity = Arc::clone(&activity);
                     let options = Options {
                         chunk_size: self.chunk_size,
                         relay_only: self.relay_only.load(Ordering::Relaxed),
@@ -173,7 +181,8 @@ impl ProxyServer {
                     };
                     tokio::spawn(async move {
                         if let Err(err) =
-                            handle_client(stream, pool, cache, matcher, memory, options).await
+                            handle_client(stream, pool, cache, matcher, memory, activity, options)
+                                .await
                         {
                             debug!(%peer, error = %err, "proxy connection ended");
                         }
@@ -193,13 +202,25 @@ async fn handle_client(
     cache: Arc<DnsCache>,
     matcher: Arc<DomainMatcher>,
     memory: Arc<MethodMemory>,
+    activity: Arc<Activity>,
     options: Options,
 ) -> Result<()> {
     let _ = client.set_nodelay(true);
 
     let header = read_http_header(&mut client).await?;
-    if let Some((host, port, request)) = rewrite_http_request(&header) {
-        return relay_http_request(client, &host, port, &request).await;
+    if let Some((host, port, mut request)) = rewrite_http_request(&header) {
+        let is_local = !host.contains('.') || host.parse::<IpAddr>().is_ok();
+        let is_untouched = options.relay_only || (options.is_excluded)(&host) || is_local;
+        if is_untouched || !matcher.should_bypass(&host) {
+            let mut upstream = connect_directly(&mut client, &host, port).await?;
+            upstream.write_all(&request).await?;
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            return Ok(());
+        }
+        disguise_host_header(&mut request);
+        let (_, connected) = connect_upstream(&host, port, &pool, &cache).await;
+        let upstream = accept_or_refuse(&mut client, &host, connected, &activity).await?;
+        return relay_http_request(client, upstream, &host, port, &request, &activity).await;
     }
 
     let header_str = std::str::from_utf8(&header)?;
@@ -212,6 +233,13 @@ async fn handle_client(
     let method = parts.next().unwrap_or_default();
     let target = parts.next().unwrap_or_default();
 
+    if header == ACTIVITY_REQUEST {
+        let method = memory.network_method().name();
+        let body = format!("{}\nmethod in use: {method}", activity.summary());
+        let answer = format!("{ACTIVITY_ANSWER}{body}");
+        client.write_all(answer.as_bytes()).await?;
+        return Ok(());
+    }
     if method != "CONNECT" {
         let _ = client.write_all(METHOD_NOT_ALLOWED).await;
         return Ok(());
@@ -231,28 +259,8 @@ async fn handle_client(
         return Ok(());
     }
 
-    let (ips, connected) = match resolve_host(&host, &pool, &cache).await {
-        Ok(ips) => {
-            let connected = connect_to_any(&ips, port).await;
-            (ips, connected)
-        }
-        Err(err) => (Vec::new(), Err(err)),
-    };
-    let connected = match connected {
-        Ok(stream) => Ok(stream),
-        Err(err) => connect_normally(&host, port, &ips).await.ok_or(err),
-    };
-    let mut upstream = match connected {
-        Ok(stream) => stream,
-        Err(err) => {
-            debug!(%host, error = %err, "proxy connection failed");
-            let _ = client
-                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
-                .await;
-            return Err(err);
-        }
-    };
-    let _ = upstream.set_nodelay(true);
+    let (ips, connected) = connect_upstream(&host, port, &pool, &cache).await;
+    let mut upstream = accept_or_refuse(&mut client, &host, connected, &activity).await?;
 
     client.write_all(CONNECT_ESTABLISHED).await?;
 
@@ -282,6 +290,11 @@ async fn handle_client(
                     None
                 };
                 let response;
+                match (&normal, &sent) {
+                    (None, Err(err)) => activity.failed(&host, &err.to_string()),
+                    (None, Ok(_)) if failed => activity.failed(&host, "refused by the server"),
+                    _ => activity.opened(&host),
+                }
                 (upstream, response) = match normal {
                     Some(opened) => opened,
                     None => sent?,
@@ -296,16 +309,92 @@ async fn handle_client(
     Ok(())
 }
 
+/// Connects to an address from DoH, or the normal way if that is not possible. Also returns the
+/// addresses from DoH.
+async fn connect_upstream(
+    host: &str,
+    port: u16,
+    pool: &DohPool,
+    cache: &DnsCache,
+) -> (Vec<IpAddr>, Result<TcpStream>) {
+    let (ips, connected) = match resolve_host(host, pool, cache).await {
+        Ok(ips) => {
+            let connected = connect_to_any(&ips, port).await;
+            (ips, connected)
+        }
+        Err(err) => (Vec::new(), Err(err)),
+    };
+    let connected = match connected {
+        Ok(stream) => Ok(stream),
+        Err(err) => connect_normally(host, port, &ips).await.ok_or(err),
+    };
+    (ips, connected)
+}
+
+/// Tells the client if there is no connection.
+async fn accept_or_refuse(
+    client: &mut TcpStream,
+    host: &str,
+    connected: Result<TcpStream>,
+    activity: &Activity,
+) -> Result<TcpStream> {
+    match connected {
+        Ok(upstream) => {
+            let _ = upstream.set_nodelay(true);
+            Ok(upstream)
+        }
+        Err(err) => {
+            debug!(%host, error = %err, "proxy connection failed");
+            activity.failed(host, &err.to_string());
+            let _ = client
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+                .await;
+            Err(err)
+        }
+    }
+}
+
 async fn relay_http_request(
     mut client: TcpStream,
+    mut upstream: TcpStream,
     host: &str,
     port: u16,
     request: &[u8],
+    activity: &Activity,
 ) -> Result<()> {
-    let mut upstream = connect_directly(&mut client, host, port).await?;
     upstream.write_all(request).await?;
+    if let (Some(location), HTTP_PORT) = (https_location(host, request), port) {
+        let mut response = vec![0u8; 4096];
+        match upstream.read(&mut response).await {
+            Ok(n) if n > 0 => {
+                activity.opened(host);
+                client.write_all(&response[..n]).await?;
+            }
+            // Blocked anyway. Over HTTPS there are more ways to get through.
+            _ => {
+                activity.failed(host, "http blocked, sent to https");
+                let redirect = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\n\
+                     Content-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                client.write_all(redirect.as_bytes()).await?;
+                return Ok(());
+            }
+        }
+    }
     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
     Ok(())
+}
+
+/// Where a page is over HTTPS. Only for GET, which is safe to send again.
+fn https_location(host: &str, request: &[u8]) -> Option<String> {
+    let line = request.split(|&byte| byte == b'\r').next()?;
+    let path = std::str::from_utf8(line)
+        .ok()?
+        .strip_prefix("GET ")?
+        .split(' ')
+        .next()?;
+    Some(format!("https://{host}{path}"))
 }
 
 /// The last resort for sites viadns cannot open: the addresses an app without viadns would use,
@@ -588,7 +677,7 @@ async fn resolve_host(host: &str, pool: &DohPool, cache: &DnsCache) -> Result<Ve
         }
     }
 
-    Err(anyhow!("no A or AAAA record found for {host}"))
+    Err(anyhow!("no address found"))
 }
 
 async fn query_records(
@@ -851,6 +940,7 @@ mod tests {
             Arc::new(cache),
             Arc::new(DomainMatcher::new(true, Vec::new())),
             Arc::default(),
+            Arc::default(),
             Options {
                 chunk_size: 3,
                 relay_only,
@@ -986,5 +1076,92 @@ mod tests {
         );
         assert_eq!(memory.network_method(), Method::Records);
         assert!(!memory.is_split_intolerant("discord.com"));
+    }
+
+    #[tokio::test]
+    async fn tells_what_happened_to_discord_connections() {
+        let (addr, _) = spawn_tls_peer(Peer::AcceptsAnything).await;
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy.local_addr().unwrap();
+        let pool = DohPool::new(vec!["https://127.0.0.1/".into()], CONNECT_TIMEOUT).unwrap();
+        let server = ProxyServer::new(
+            proxy,
+            Arc::new(pool),
+            Arc::new(DnsCache::new(1, Duration::ZERO, Duration::ZERO)),
+            Arc::new(DomainMatcher::new(true, Vec::new())),
+            3,
+            |_| false,
+        );
+        tokio::spawn(server.run());
+
+        let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+        let request = format!("CONNECT localhost:{} HTTP/1.1\r\n\r\n", addr.port());
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut established = vec![0u8; CONNECT_ESTABLISHED.len()];
+        client.read_exact(&mut established).await.unwrap();
+        let hello = crate::dpi::tests::build_client_hello("localhost");
+        client.write_all(&hello).await.unwrap();
+        client.read_exact(&mut [0u8; 6]).await.unwrap();
+
+        let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+        client.write_all(ACTIVITY_REQUEST).await.unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).await.unwrap();
+        assert_eq!(
+            answer.strip_prefix(ACTIVITY_ANSWER),
+            Some("none to Discord\nother sites: 1 opened\nmethod in use: records (default)")
+        );
+    }
+
+    async fn answer_to_http_request(answer: Option<&'static [u8]>) -> (String, String) {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let received = tokio::spawn(async move {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let request = read_http_header(&mut stream).await.unwrap();
+            if let Some(answer) = answer {
+                stream.write_all(answer).await.unwrap();
+            }
+            String::from_utf8(request).unwrap()
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut app = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (client, _) = listener.accept().await.unwrap();
+        let upstream = TcpStream::connect(addr).await.unwrap();
+        let mut request = b"GET /a?b=1 HTTP/1.1\r\nHost: example.com\r\n\r\n".to_vec();
+        disguise_host_header(&mut request);
+        let activity = Activity::default();
+        // Ends only when the app closes its side, so it must not hold up reading the reply.
+        let relay = relay_http_request(
+            client,
+            upstream,
+            "example.com",
+            HTTP_PORT,
+            &request,
+            &activity,
+        );
+        let read = async {
+            let mut reply = String::new();
+            app.read_to_string(&mut reply).await.unwrap();
+            drop(app);
+            reply
+        };
+        let (relayed, reply) = tokio::join!(relay, read);
+        relayed.unwrap();
+        (received.await.unwrap(), reply)
+    }
+
+    #[tokio::test]
+    async fn opens_http_pages_or_sends_them_to_https_when_blocked() {
+        let page = b"HTTP/1.1 200 OK\r\n\r\nhello";
+        let (request, reply) = answer_to_http_request(Some(page)).await;
+        assert!(request.contains("\r\nhoSt: example.com\r\n"));
+        assert_eq!(reply.as_bytes(), page);
+
+        let (_, reply) = answer_to_http_request(None).await;
+        assert!(reply.starts_with("HTTP/1.1 307 "));
+        assert!(reply.contains("\r\nLocation: https://example.com/a?b=1\r\n"));
     }
 }

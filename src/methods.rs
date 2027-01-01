@@ -18,7 +18,7 @@ use crate::site_check::{client, open, parse_host, Outcome};
 use crate::upstream::DohPool;
 
 /// What the Discord website and app need: pages, chat, app updates, and downloads.
-const DISCORD_HOSTS: [&str; 5] = [
+pub const DISCORD_HOSTS: [&str; 5] = [
     "discord.com",
     "gateway.discord.gg",
     "updates.discord.com",

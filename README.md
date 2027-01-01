@@ -156,7 +156,7 @@ ViaDNS gets past DNS and SNI (DPI) blocks. It tries several ways and keeps the o
 Yes. On Windows, copy its address and choose Excluded Sites → Exclude Copied Site. On macOS, add it in Settings. On Linux, use `viadns exclude add`. The site then connects as if ViaDNS were off.
 
 **How do I report a problem?**
-Choose Report a Problem in the app. You see the whole report before anything is sent. Send passes it on to the developer, together with the name of your internet provider and your country. You do not need an account. On Linux, it opens a prefilled GitHub issue.
+Choose Report a Problem in the app. You see the whole report before anything is sent. Send passes it on to the developer, together with the name of your internet provider and your country. It lists sites that failed to open, but not the ones you visit. You do not need an account. On Linux, it opens a prefilled GitHub issue.
 
 **I used GoodbyeDPI, Zapret, or SplitWire-Turkey before. Is that a problem?**
 Yes, two bypass programs get in each other's way, even if only parts of one are left. On Windows, ViaDNS finds them when it starts and offers to remove them.

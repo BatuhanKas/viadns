@@ -158,6 +158,22 @@ fn split_bytes(buf: &[u8], at: usize) -> Vec<Vec<u8>> {
     vec![first.to_vec(), second.to_vec()]
 }
 
+/// Writes the `Host` header of an unencrypted request as `hoSt`. Servers ignore the case of header
+/// names, but networks that look for blocked sites often do not.
+pub fn disguise_host_header(request: &mut [u8]) {
+    const HEADER: &[u8] = b"\r\nhost:";
+    let head_len = request
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap_or(request.len());
+    let header = request[..head_len]
+        .windows(HEADER.len())
+        .position(|window| window.eq_ignore_ascii_case(HEADER));
+    if let Some(start) = header {
+        request[start + 2..start + 6].copy_from_slice(b"hoSt");
+    }
+}
+
 /// A way to send the ClientHello. Providers inspect connections differently, so a method that
 /// works on one may fail on another.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -436,5 +452,19 @@ pub(crate) mod tests {
         }
         assert!(Method::Records.parts(b"GET / HTTP/1.1\r\n\r\n").is_none());
         assert!(Method::Records.parts(&hello[..hello.len() - 1]).is_none());
+    }
+
+    #[test]
+    fn disguises_only_the_host_header() {
+        let mut request =
+            b"POST /Host: HTTP/1.1\r\nX-Host: a\r\nHost: b.com\r\n\r\n\r\nHost: c".to_vec();
+        disguise_host_header(&mut request);
+        assert_eq!(
+            request,
+            b"POST /Host: HTTP/1.1\r\nX-Host: a\r\nhoSt: b.com\r\n\r\n\r\nHost: c"
+        );
+        let mut other = b"SSH-2.0-x\r\n".to_vec();
+        disguise_host_header(&mut other);
+        assert_eq!(other, b"SSH-2.0-x\r\n");
     }
 }
