@@ -1,4 +1,4 @@
-//! Sites the user told viadns to leave alone. They connect as if viadns were off.
+//! Sites viadns leaves alone. They connect as if viadns were off.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,12 +11,46 @@ use crate::site_check::parse_host;
 
 const FILE_NAME: &str = "excluded-sites.txt";
 
+/// Riot Games and Valve. Their games have anti-cheat software, so nothing about their connections
+/// may look different because of viadns.
+pub const GAME_DOMAINS: [&str; 20] = [
+    "riotgames.com",
+    "riotcdn.net",
+    "rgpub.io",
+    "lolstatic-a.akamaihd.net",
+    "pvp.net",
+    "playvalorant.com",
+    "leagueoflegends.com",
+    "steampowered.com",
+    "steamcommunity.com",
+    "steamstatic.com",
+    "steamcontent.com",
+    "steamserver.net",
+    "steamusercontent.com",
+    "steamgames.com",
+    "steam-chat.com",
+    "steamcdn-a.akamaihd.net",
+    "s.team",
+    "valvesoftware.com",
+    "valve.net",
+    "counter-strike.net",
+];
+
 /// Includes subdomains. Reads the file every time, so changes apply without restarting viadns.
 pub fn contains(host: &str) -> bool {
     let sites = list();
-    !sites.is_empty() && DomainMatcher::new(false, sites).should_bypass(host)
+    is_game(host) || (!sites.is_empty() && DomainMatcher::new(false, sites).should_bypass(host))
 }
 
+pub fn is_game(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    GAME_DOMAINS.iter().any(|domain| {
+        host.strip_suffix(domain)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    })
+}
+
+/// The sites the user excluded.
 pub fn list() -> Vec<String> {
     file_path().map_or_else(|_| Vec::new(), |path| read(&path))
 }
@@ -107,6 +141,20 @@ mod tests {
         remove_from(&path, "example.com").unwrap();
         assert!(read(&path).is_empty());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn always_leaves_games_alone() {
+        for host in [
+            "auth.riotgames.com",
+            "S.team.",
+            "cache1-fra1.steamcontent.com",
+        ] {
+            assert!(contains(host), "{host}");
+        }
+        for host in ["discord.com", "notriotgames.com", "a1843.g1.akamai.net"] {
+            assert!(!is_game(host), "{host}");
+        }
     }
 
     #[test]

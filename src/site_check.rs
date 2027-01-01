@@ -64,7 +64,9 @@ pub async fn run(input: &str, upstreams: &[String], chunk_size: usize) -> Result
         parse_host(input).ok_or_else(|| anyhow!("not a site address, use one like example.com"))?;
     let verdict = check(&host, upstreams, chunk_size).await?;
     println!("{}", describe(&host, &verdict));
-    if exclusions::contains(&host) {
+    if exclusions::is_game(&host) {
+        println!("\nViaDNS never touches connections to Riot Games and Steam.");
+    } else if exclusions::contains(&host) {
         println!("\nThis site is on your excluded list, so ViaDNS currently leaves it alone.");
     }
     Ok(())

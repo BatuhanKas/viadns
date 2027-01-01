@@ -8,8 +8,7 @@ use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
 
 use super::win_proxy::{
-    add_store_exceptions, parse_https_proxy, remove_https_entry, remove_store_exceptions,
-    upsert_https_entry,
+    add_exceptions, parse_https_proxy, remove_exceptions, remove_https_entry, upsert_https_entry,
 };
 use super::ProxyState;
 
@@ -51,10 +50,10 @@ pub fn set_https_proxy(_target: &str, host: &str, port: u16) -> Result<()> {
     // Also called to give back the proxy the user had before.
     let exceptions = if host == VIADNS_HOST {
         set_script_aside(&key)?;
-        add_store_exceptions(&exceptions)
+        add_exceptions(&exceptions)
     } else {
         bring_script_back(&key)?;
-        remove_store_exceptions(&exceptions).to_string()
+        remove_exceptions(&exceptions).to_string()
     };
     key.set_value("ProxyOverride", &exceptions)?;
     key.set_value("ProxyEnable", &1u32)?;
@@ -78,7 +77,7 @@ pub fn disable_https_proxy(_target: &str) -> Result<()> {
     }
     bring_script_back(&key)?;
     if let Ok(exceptions) = key.get_value::<String, _>("ProxyOverride") {
-        let own = remove_store_exceptions(&exceptions).to_string();
+        let own = remove_exceptions(&exceptions).to_string();
         key.set_value("ProxyOverride", &own)?;
     }
     notify_wininet();

@@ -174,6 +174,7 @@ fn apply_https_proxy(target: &str, state: &ProxyState) -> Result<()> {
 #[allow(dead_code)]
 pub(crate) mod win_proxy {
     use super::ProxyState;
+    use crate::exclusions::GAME_DOMAINS;
 
     pub fn parse_https_proxy(proxy_enable: bool, raw: &str) -> ProxyState {
         if !proxy_enable {
@@ -257,20 +258,35 @@ pub(crate) mod win_proxy {
         *.windowsupdate.com;*.microsoftonline.com;*.msauth.net;*.msftauth.net;*.xbox.com;\
         *.xboxlive.com";
 
-    pub fn add_store_exceptions(existing: &str) -> String {
-        let own = remove_store_exceptions(existing);
-        if own.is_empty() {
-            STORE_EXCEPTIONS.to_string()
-        } else {
-            format!("{own};{STORE_EXCEPTIONS}")
-        }
+    /// Adds everything that should never reach viadns to the exceptions of the user.
+    pub fn add_exceptions(existing: &str) -> String {
+        [
+            remove_exceptions(existing),
+            &game_exceptions(),
+            STORE_EXCEPTIONS,
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(";")
     }
 
     /// Gives back the list as the user had it, even if it contains some of the same addresses.
-    pub fn remove_store_exceptions(existing: &str) -> &str {
-        existing
-            .strip_suffix(STORE_EXCEPTIONS)
-            .map_or(existing, |own| own.strip_suffix(';').unwrap_or(own))
+    pub fn remove_exceptions(existing: &str) -> &str {
+        // Version 1.2.14 only added the second part.
+        let own = strip_end(existing, STORE_EXCEPTIONS);
+        strip_end(own, &game_exceptions())
+    }
+
+    fn game_exceptions() -> String {
+        GAME_DOMAINS
+            .map(|domain| format!("{domain};*.{domain}"))
+            .join(";")
+    }
+
+    fn strip_end<'a>(list: &'a str, end: &str) -> &'a str {
+        list.strip_suffix(end)
+            .map_or(list, |rest| rest.strip_suffix(';').unwrap_or(rest))
     }
 
     fn parse_host_port(entry: &str) -> Option<(&str, &str)> {
@@ -420,14 +436,20 @@ mod tests {
     }
 
     #[test]
-    fn adds_store_exceptions_once_and_gives_back_the_list_of_the_user() {
+    fn adds_exceptions_once_and_gives_back_the_list_of_the_user() {
         for own in ["", "localhost;<local>", "*.live.com;*.xboxlive.com"] {
-            let added = win_proxy::add_store_exceptions(own);
+            let added = win_proxy::add_exceptions(own);
             assert!(added.starts_with(own));
             assert!(added.contains("*.microsoft.com;") && !added.contains(char::is_whitespace));
-            assert_eq!(win_proxy::add_store_exceptions(&added), added);
-            assert_eq!(win_proxy::remove_store_exceptions(&added), own);
-            assert_eq!(win_proxy::remove_store_exceptions(own), own);
+            assert!(added.contains(";*.riotgames.com;") && added.contains("s.team;*.s.team;"));
+            assert_eq!(win_proxy::add_exceptions(&added), added);
+            assert_eq!(win_proxy::remove_exceptions(&added), own);
+            assert_eq!(win_proxy::remove_exceptions(own), own);
         }
+        let (_, of_version_1_2_14) = win_proxy::add_exceptions("")
+            .split_once("counter-strike.net;*.counter-strike.net;")
+            .map(|(games, store)| (games.to_string(), format!("<local>;{store}")))
+            .unwrap();
+        assert_eq!(win_proxy::remove_exceptions(&of_version_1_2_14), "<local>");
     }
 }
