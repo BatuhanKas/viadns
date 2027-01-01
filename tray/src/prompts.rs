@@ -7,7 +7,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::conflicts::SPLITWIRE;
-use crate::dialog;
+use crate::dialog::{self, ButtonName};
 
 /// Sends whether the user confirmed quitting.
 pub fn ask_quit() -> Receiver<bool> {
@@ -57,30 +57,33 @@ pub fn ask_remove_conflicts(names: &[&str]) -> Receiver<bool> {
              settings back to automatic.",
         );
     }
-    let (answer, receiver) = channel();
-    thread::spawn(move || {
-        let _ = answer.send(dialog::confirm_removal(&text));
-    });
-    receiver
+    ask_named(
+        text,
+        MB_YESNO,
+        &[(IDYES, "Remove"), (IDNO, "Not Now")],
+        |choice| choice == IDYES,
+    )
 }
 
 pub enum ReportChoice {
-    OpenPage,
+    Send,
     Copy,
     Cancel,
 }
 
 /// Shows everything the report contains before any of it leaves the computer.
 pub fn ask_report(report: &str) -> Receiver<ReportChoice> {
-    ask(
+    ask_named(
         format!(
             "Report a problem\n\nThe report contains only this:\n\n{report}\n\n\
-             Yes: open it on GitHub. You can add to it there and decide whether to send it.\n\
-             No: copy it, so you can send it to someone yourself."
+             Send: it goes to the developer of ViaDNS, together with the name of your internet \
+             provider and your country.\n\
+             Copy: you can send it to someone yourself."
         ),
         MB_YESNOCANCEL,
+        &[(IDYES, "Send"), (IDNO, "Copy")],
         |choice| match choice {
-            IDYES => ReportChoice::OpenPage,
+            IDYES => ReportChoice::Send,
             IDNO => ReportChoice::Copy,
             _ => ReportChoice::Cancel,
         },
@@ -98,9 +101,18 @@ fn ask<T: Send + 'static>(
     buttons: MESSAGEBOX_STYLE,
     interpret: fn(MESSAGEBOX_RESULT) -> T,
 ) -> Receiver<T> {
+    ask_named(text, buttons, &[], interpret)
+}
+
+fn ask_named<T: Send + 'static>(
+    text: String,
+    buttons: MESSAGEBOX_STYLE,
+    names: &'static [ButtonName],
+    interpret: fn(MESSAGEBOX_RESULT) -> T,
+) -> Receiver<T> {
     let (answer, receiver) = channel();
     thread::spawn(move || {
-        let _ = answer.send(interpret(dialog::show(&text, buttons)));
+        let _ = answer.send(interpret(dialog::show_named(&text, buttons, names)));
     });
     receiver
 }

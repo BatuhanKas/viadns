@@ -153,6 +153,14 @@ enum Commands {
         /// Also open a prefilled issue on GitHub
         #[arg(long, default_value_t = false)]
         open: bool,
+        /// Send this text to the developer instead of creating a report
+        #[arg(
+            long,
+            value_name = "TEXT",
+            allow_hyphen_values = true,
+            conflicts_with_all = ["details", "open"]
+        )]
+        send: Option<String>,
     },
     /// Benchmark DoH upstream latency (warm steady-state RTT)
     Bench {
@@ -464,7 +472,14 @@ async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usi
                 star::open_page()
             }
         }
-        Commands::Report { details, open } => report::run(&details, open),
+        Commands::Report {
+            details,
+            open,
+            send,
+        } => match send {
+            Some(text) => report::send(&text).await,
+            None => report::run(&details, open, upstreams).await,
+        },
         Commands::Bench { domain, rounds } => {
             diagnostics::run_bench(upstreams, &domain, rounds).await
         }

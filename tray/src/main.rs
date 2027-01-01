@@ -31,12 +31,19 @@ use crate::icon::TrayIcons;
 
 #[cfg(target_os = "windows")]
 const CHECK_SITE_LABEL: &str = "Check Copied Site";
+const REPORT_LABEL: &str = "Report a Problem";
 
 /// A report the user is still deciding about.
 #[cfg(target_os = "windows")]
 struct PendingReport {
     answer: std::sync::mpsc::Receiver<prompts::ReportChoice>,
-    details: String,
+    report: String,
+}
+
+/// A report on its way to the developer.
+#[cfg(target_os = "windows")]
+struct SentReport {
+    result: std::sync::mpsc::Receiver<Result<String, String>>,
     report: String,
 }
 
@@ -89,7 +96,7 @@ fn main() {
     #[cfg(target_os = "windows")]
     let check_item = MenuItem::new(CHECK_SITE_LABEL, true, None);
     let doctor_item = MenuItem::new("Run Doctor", true, None);
-    let report_item = MenuItem::new("Report a Problem", true, None);
+    let report_item = MenuItem::new(REPORT_LABEL, true, None);
     let star_item = MenuItem::new("Star on GitHub", true, None);
     let mut excluded_menu = ExcludedMenu::new(&controller);
     let update_item = MenuItem::new("Check for Updates", true, None);
@@ -142,10 +149,13 @@ fn main() {
     let mut update_answer: Option<std::sync::mpsc::Receiver<bool>> = None;
     // Go into a problem report.
     let mut last_error: Option<String> = None;
+    let mut report_ready: Option<std::sync::mpsc::Receiver<Result<String, String>>> = None;
     #[cfg(target_os = "windows")]
     let mut last_site_check: Option<String> = None;
     #[cfg(target_os = "windows")]
     let mut report_answer: Option<PendingReport> = None;
+    #[cfg(target_os = "windows")]
+    let mut sent_report: Option<SentReport> = None;
     #[cfg(target_os = "windows")]
     let mut site_result: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
     #[cfg(target_os = "windows")]
@@ -229,26 +239,13 @@ fn main() {
                     .map(|err| format!("Last error: {err}"))
                     .unwrap_or_default();
                 #[cfg(target_os = "windows")]
-                {
-                    let details = match &last_site_check {
-                        Some(check) => format!("{details}\n\nLast site check: {check}"),
-                        None => details,
-                    };
-                    match controller.report_problem(&details, false) {
-                        Ok(report) => {
-                            report_answer = Some(PendingReport {
-                                answer: prompts::ask_report(&report),
-                                details,
-                                report,
-                            });
-                        }
-                        Err(err) => prompts::notify(err),
-                    }
-                }
-                #[cfg(not(target_os = "windows"))]
-                if let Err(err) = controller.report_problem(&details, true) {
-                    show_error(&err, &tray, &status_item);
-                }
+                let details = match &last_site_check {
+                    Some(check) => format!("{details}\n\nLast site check: {check}"),
+                    None => details,
+                };
+                report_item.set_enabled(false);
+                report_item.set_text("Preparing the Report…");
+                report_ready = Some(controller.spawn_report(details));
                 continue;
             }
             #[cfg(target_os = "windows")]
@@ -380,13 +377,34 @@ fn main() {
             }
         }
 
+        if let Some(Ok(result)) = report_ready.as_ref().map(|result| result.try_recv()) {
+            report_ready = None;
+            report_item.set_text(REPORT_LABEL);
+            report_item.set_enabled(true);
+            #[cfg(target_os = "windows")]
+            match result {
+                Ok(report) => {
+                    report_answer = Some(PendingReport {
+                        answer: prompts::ask_report(&report),
+                        report,
+                    });
+                }
+                Err(err) => prompts::notify(err),
+            }
+            #[cfg(not(target_os = "windows"))]
+            if let Err(err) = result {
+                show_error(&err, &tray, &status_item);
+            }
+        }
+
         #[cfg(target_os = "windows")]
         if let Some(pending) = report_answer.take() {
             match pending.answer.try_recv() {
-                Ok(prompts::ReportChoice::OpenPage) => {
-                    if let Err(err) = controller.report_problem(&pending.details, true) {
-                        prompts::notify(err);
-                    }
+                Ok(prompts::ReportChoice::Send) => {
+                    sent_report = Some(SentReport {
+                        result: controller.spawn_send_report(pending.report.clone()),
+                        report: pending.report,
+                    });
                 }
                 Ok(prompts::ReportChoice::Copy) => {
                     prompts::notify(match clipboard::write_text(&pending.report) {
@@ -397,6 +415,24 @@ fn main() {
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => report_answer = Some(pending),
                 Ok(prompts::ReportChoice::Cancel) | Err(_) => {}
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        if let Some(sent) = sent_report.take() {
+            match sent.result.try_recv() {
+                Ok(Ok(_)) => prompts::notify("Thank you! The report was sent."),
+                Ok(Err(err)) => {
+                    let mut text = format!("The report was not sent: {err}");
+                    if clipboard::write_text(&sent.report).is_ok() {
+                        text.push_str(
+                            "\n\nIt was copied instead, so you can send it to someone yourself.",
+                        );
+                    }
+                    prompts::notify(text);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => sent_report = Some(sent),
+                Err(_) => {}
             }
         }
 
@@ -438,7 +474,7 @@ fn main() {
                 protection_rx = Some(controller.spawn_verify());
                 #[cfg(target_os = "windows")]
                 if !std::mem::replace(&mut has_looked_for_conflicts, true) {
-                    conflicts_found = Some(conflict_removal::spawn_detect());
+                    conflicts_found = Some(conflict_removal::spawn_find());
                 }
             }
             if running != was_running {

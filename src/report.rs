@@ -1,24 +1,30 @@
-//! Collects what is needed to look into a problem and opens a prefilled GitHub issue.
+//! Collects what is needed to look into a problem. Nothing is sent without the user asking for it.
 
 use std::env;
 use std::fs;
 use std::process::Command;
 
-use anyhow::Result;
-use reqwest::Url;
+use anyhow::{bail, Result};
+use reqwest::{Proxy, StatusCode, Url};
 
 use crate::browser;
 use crate::exclusions;
+use crate::methods;
 use crate::platform;
 use crate::recovery::is_viadns;
+use crate::site_check::client;
+use crate::verify::running_proxy;
 
 const NEW_ISSUE_URL: &str = "https://github.com/BatuhanKas/viadns/issues/new";
+/// Passes reports on to the developer, see `report-relay/`.
+const RELAY_URL: &str = "https://viadns-report.batuhannkas.workers.dev/report";
 // Browsers and Windows limit the length of an address.
 const MAX_DETAILS_CHARS: usize = 800;
 
-/// Nothing is sent: the page shows the report, and the user decides whether to submit it.
-pub fn run(details: &str, open: bool) -> Result<()> {
-    let report = compose(&system_name(), &protection_status(), details);
+/// Nothing is sent: `open` shows the report on GitHub, where the user decides to submit it or not.
+pub async fn run(details: &str, open: bool, upstreams: &[String]) -> Result<()> {
+    let methods = methods::summary(upstreams).await;
+    let report = compose(&system_name(), &protection_status(), &methods, details);
     println!("{report}");
     if open {
         browser::open(&issue_url(&report)?)?;
@@ -26,9 +32,33 @@ pub fn run(details: &str, open: bool) -> Result<()> {
     Ok(())
 }
 
-fn compose(system: &str, protection: &str, details: &str) -> String {
+/// Sends exactly this text to the developer.
+pub async fn send(report: &str) -> Result<()> {
+    let mut clients = vec![client().no_proxy().build()?];
+    // First, because the provider may block the relay as well.
+    if let Some(proxy) = running_proxy() {
+        clients.insert(0, client().proxy(Proxy::all(proxy)?).build()?);
+    }
+    for client in clients {
+        let Ok(response) = client.post(RELAY_URL).body(report.to_string()).send().await else {
+            continue;
+        };
+        match response.status() {
+            StatusCode::OK => {
+                println!("The report was sent.");
+                return Ok(());
+            }
+            StatusCode::TOO_MANY_REQUESTS => bail!("too many reports, try again in a minute"),
+            _ => {}
+        }
+    }
+    bail!("the report could not be sent, check your internet connection")
+}
+
+fn compose(system: &str, protection: &str, methods: &str, details: &str) -> String {
     let mut report = format!(
-        "ViaDNS: {}\nSystem: {system} ({})\nProtection: {protection}\nExcluded sites: {}",
+        "ViaDNS: {}\nSystem: {system} ({})\nProtection: {protection}\nExcluded sites: {}\n\
+         Discord opens with: {methods}",
         env!("CARGO_PKG_VERSION"),
         env::consts::ARCH,
         exclusions::list().len()
@@ -112,9 +142,10 @@ mod tests {
             .or_else(|_| env::var("USERPROFILE"))
             .unwrap();
         let details = format!("cannot open {home}/x\n{}", "a".repeat(5000));
-        let report = compose("TestOS 1", "on (port 8080)", &details);
+        let report = compose("TestOS 1", "on (port 8080)", "records", &details);
         assert!(report.contains("System: TestOS 1 ("));
         assert!(report.contains("Protection: on (port 8080)"));
+        assert!(report.contains("Discord opens with: records\n"));
         assert!(report.contains("cannot open ~/x"));
         assert!(!report.contains(&home));
         assert!(report.len() < 1100);

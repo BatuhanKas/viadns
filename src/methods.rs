@@ -25,6 +25,9 @@ const DISCORD_HOSTS: [&str; 5] = [
     "cdn.discordapp.com",
     "dl.discordapp.net",
 ];
+/// Enough to tell whether Discord gets through.
+const QUICK_TEST_HOSTS: [&str; 2] = ["discord.com", "gateway.discord.gg"];
+const QUICK_DNS_TIMEOUT: Duration = Duration::from_secs(5);
 const ATTEMPTS: usize = 2;
 const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -180,6 +183,38 @@ pub async fn run(site: Option<&str>, upstreams: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// A quick version for problem reports: the names of the methods that open Discord here.
+pub async fn summary(upstreams: &[String]) -> String {
+    let hosts = QUICK_TEST_HOSTS.map(ToOwned::to_owned);
+    let Ok(Ok(targets)) = timeout(QUICK_DNS_TIMEOUT, resolve(&hosts, upstreams)).await else {
+        return "not tested, Discord was not found".to_string();
+    };
+    let targets: Arc<[(String, Ipv4Addr)]> = targets.into();
+    let mut tests = JoinSet::new();
+    for (index, method) in Method::ALL.into_iter().enumerate() {
+        let targets = Arc::clone(&targets);
+        tests.spawn(async move {
+            let opened = try_once(method, &targets).await;
+            (index, opened.into_iter().all(|opened| opened))
+        });
+    }
+    let mut working: Vec<usize> = tests
+        .join_all()
+        .await
+        .into_iter()
+        .filter_map(|(index, works)| works.then_some(index))
+        .collect();
+    working.sort_unstable();
+    if working.is_empty() {
+        return format!("none of {} methods", Method::ALL.len());
+    }
+    let names: Vec<&str> = working
+        .into_iter()
+        .map(|index| Method::ALL[index].name())
+        .collect();
+    names.join("; ")
+}
+
 async fn resolve(hosts: &[String], upstreams: &[String]) -> Result<Vec<(String, Ipv4Addr)>> {
     let pool = DohPool::new(upstreams.to_vec(), DNS_TIMEOUT)?;
     let mut targets = Vec::new();
@@ -196,23 +231,32 @@ async fn try_method(method: Method, targets: &[(String, Ipv4Addr)]) -> Vec<usize
     let targets: Arc<[(String, Ipv4Addr)]> = targets.into();
     let mut counts = vec![0; targets.len()];
     for _ in 0..ATTEMPTS {
-        let mut attempts = JoinSet::new();
-        for index in 0..targets.len() {
-            let targets = Arc::clone(&targets);
-            attempts.spawn(async move {
-                let (host, ip) = &targets[index];
-                let server = SocketAddr::from((*ip, 443));
-                let opened = timeout(ATTEMPT_TIMEOUT, opens(method, host, server)).await;
-                (index, matches!(opened, Ok(Ok(true))))
-            });
-        }
-        while let Some(result) = attempts.join_next().await {
-            if let Ok((index, true)) = result {
-                counts[index] += 1;
-            }
+        for (count, opened) in counts.iter_mut().zip(try_once(method, &targets).await) {
+            *count += usize::from(opened);
         }
     }
     counts
+}
+
+/// Whether the method opened each target, all tried at the same time.
+async fn try_once(method: Method, targets: &Arc<[(String, Ipv4Addr)]>) -> Vec<bool> {
+    let mut attempts = JoinSet::new();
+    for index in 0..targets.len() {
+        let targets = Arc::clone(targets);
+        attempts.spawn(async move {
+            let (host, ip) = &targets[index];
+            let server = SocketAddr::from((*ip, 443));
+            let opened = timeout(ATTEMPT_TIMEOUT, opens(method, host, server)).await;
+            (index, matches!(opened, Ok(Ok(true))))
+        });
+    }
+    let mut results = vec![false; targets.len()];
+    while let Some(result) = attempts.join_next().await {
+        if let Ok((index, opened)) = result {
+            results[index] = opened;
+        }
+    }
+    results
 }
 
 /// Opens the site for real, through a relay that sends the ClientHello with the method.

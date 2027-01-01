@@ -322,7 +322,7 @@ final class ViaDNSViewModel: ObservableObject {
         }
     }
 
-    /// Opens a prefilled GitHub issue. The user sees the whole report there before sending it.
+    /// The user sees the whole report before any of it leaves the computer.
     func reportProblem() {
         var details: [String] = []
         if let lastError {
@@ -332,10 +332,53 @@ final class ViaDNSViewModel: ObservableObject {
             details.append("Last site check: \(lastSiteCheck)")
         }
         runOneShot(
-            args: ["report", "--open", "--details", details.joined(separator: "\n\n")],
+            args: ["report", "--details", details.joined(separator: "\n\n")],
             label: "Preparing the report…",
             writeToDiagnostics: true
-        )
+        ) { [weak self] output in
+            let report = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            self?.showAlert { Self.reportAlert(report) } then: { response in
+                switch response {
+                case .alertFirstButtonReturn: self?.sendReport(report)
+                case .alertSecondButtonReturn: Self.copy(report)
+                default: break
+                }
+            }
+        }
+    }
+
+    static func reportAlert(_ report: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Send this report?"
+        alert.informativeText =
+            "\(report)\n\nIt goes to the developer of ViaDNS, together with the name of your internet provider and your country."
+        alert.addButton(withTitle: "Send")
+        alert.addButton(withTitle: "Copy")
+        alert.addButton(withTitle: "Cancel")
+        return alert
+    }
+
+    private func sendReport(_ report: String) {
+        guard let binary = resolvedBinaryURL else { return }
+        Task.detached {
+            let (code, output) = Self.executeSyncWithStatus(binary: binary, args: ["report", "--send", report])
+            await MainActor.run { [weak self] in
+                if code == 0 {
+                    self?.inform("The report was sent", "Thank you!")
+                } else {
+                    Self.copy(report)
+                    self?.inform(
+                        "The report was not sent",
+                        "\(output.trimmingCharacters(in: .whitespacesAndNewlines))\n\nIt was copied instead, so you can send it to someone yourself."
+                    )
+                }
+            }
+        }
+    }
+
+    private static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     func excludeSite() {

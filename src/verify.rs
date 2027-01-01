@@ -48,7 +48,7 @@ pub async fn run() -> Result<()> {
 }
 
 async fn verify() -> Result<Protection> {
-    let Some(proxy) = running_proxy().await else {
+    let Some(proxy) = wait_for_proxy().await else {
         return Ok(Protection::Off);
     };
     let mut result = probe(&proxy).await?;
@@ -63,18 +63,22 @@ async fn verify() -> Result<Protection> {
 }
 
 /// Waits for a viadns that is just starting.
-async fn running_proxy() -> Option<String> {
+async fn wait_for_proxy() -> Option<String> {
     for _ in 0..STARTUP_POLLS {
-        let state =
-            platform::resolve_target(None).and_then(|target| platform::get_https_proxy(&target));
-        if let Ok(state) = state {
-            if state.enabled && is_viadns(&state.server, state.port) {
-                return Some(format!("http://{}:{}", state.server, state.port));
-            }
+        if let Some(proxy) = running_proxy() {
+            return Some(proxy);
         }
         sleep(STARTUP_POLL).await;
     }
     None
+}
+
+/// The address of the running viadns, if the system uses it.
+pub fn running_proxy() -> Option<String> {
+    let target = platform::resolve_target(None).ok()?;
+    let state = platform::get_https_proxy(&target).ok()?;
+    (state.enabled && is_viadns(&state.server, state.port))
+        .then(|| format!("http://{}:{}", state.server, state.port))
 }
 
 async fn probe(proxy: &str) -> Result<Protection> {

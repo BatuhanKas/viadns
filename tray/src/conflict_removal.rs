@@ -32,9 +32,13 @@ const DISCORD_FOLDERS: [&str; 3] = ["Discord", "DiscordPTB", "DiscordCanary"];
 /// Windows keeps a service listed for a moment after it was deleted.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Sends the names of the programs that get in the way of viadns.
-pub fn spawn_detect() -> Receiver<Vec<&'static str>> {
-    run_in_background(|| take_snapshot().conflicts())
+/// The names of the programs that get in the way of viadns. Takes about a second.
+pub fn find() -> Vec<&'static str> {
+    take_snapshot().conflicts()
+}
+
+pub fn spawn_find() -> Receiver<Vec<&'static str>> {
+    run_in_background(find)
 }
 
 /// Removes the programs and sends the message to show.
@@ -56,13 +60,13 @@ pub fn spawn_remove(found: Vec<&'static str>) -> Receiver<String> {
                 );
             }
         }
-        describe_result(&found, &take_snapshot().conflicts())
+        describe_result(&found, &find())
     })
 }
 
 /// Runs in a separate process with administrator rights.
 pub fn remove_all() {
-    let found = take_snapshot().conflicts();
+    let found = find();
     // Its own uninstaller also gives back the DNS settings it changed.
     if found.contains(&SPLITWIRE) {
         let _ = uninstall_splitwire();

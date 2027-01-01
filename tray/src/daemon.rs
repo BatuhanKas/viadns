@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -310,13 +311,45 @@ impl DaemonController {
         self.run_command(&["exclude", action, "--", site])
     }
 
-    /// Returns the text of the report. `open` also opens it as a prefilled GitHub issue.
-    pub fn report_problem(&self, details: &str, open: bool) -> Result<String, String> {
-        let mut args = vec!["report", "--details", details];
-        if open {
-            args.push("--open");
-        }
-        self.run_command(&args)
+    /// Sends the text of the report. This takes a few seconds, because viadns also tests the
+    /// network for it.
+    #[cfg(target_os = "windows")]
+    pub fn spawn_report(
+        &self,
+        mut details: String,
+    ) -> std::sync::mpsc::Receiver<Result<String, String>> {
+        self.spawn_command(move || {
+            let conflicts = crate::conflict_removal::find();
+            if !conflicts.is_empty() {
+                details = format!("Other programs: {}\n\n{details}", conflicts.join(", "));
+            }
+            vec!["report".to_string(), "--details".to_string(), details]
+        })
+    }
+
+    /// Opens the report as a prefilled GitHub issue.
+    #[cfg(not(target_os = "windows"))]
+    pub fn spawn_report(
+        &self,
+        details: String,
+    ) -> std::sync::mpsc::Receiver<Result<String, String>> {
+        self.spawn_command(move || {
+            vec![
+                "report".to_string(),
+                "--open".to_string(),
+                "--details".to_string(),
+                details,
+            ]
+        })
+    }
+
+    /// Sends the report to the developer, exactly as the user saw it.
+    #[cfg(target_os = "windows")]
+    pub fn spawn_send_report(
+        &self,
+        report: String,
+    ) -> std::sync::mpsc::Receiver<Result<String, String>> {
+        self.spawn_command(move || vec!["report".to_string(), "--send".to_string(), report])
     }
 
     pub fn open_star_page(&self) -> Result<String, String> {
@@ -331,16 +364,19 @@ impl DaemonController {
     }
 
     fn run_command(&self, args: &[&str]) -> Result<String, String> {
-        let output = hidden_command(&self.binary)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("failed to run viadns: {e}"))?;
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-        } else {
-            Err(summarize_error(&String::from_utf8_lossy(&output.stderr)))
-        }
+        run_viadns(&self.binary, args)
+    }
+
+    fn spawn_command(
+        &self,
+        make_args: impl FnOnce() -> Vec<String> + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<Result<String, String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let binary = self.binary.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(run_viadns(&binary, &make_args()));
+        });
+        rx
     }
 
     /// `wait_for_network` keeps retrying, because at login the network is often not up yet.
@@ -466,6 +502,19 @@ impl DaemonController {
 impl Drop for DaemonController {
     fn drop(&mut self) {
         self.shut_down();
+    }
+}
+
+fn run_viadns(binary: &Path, args: &[impl AsRef<OsStr>]) -> Result<String, String> {
+    let output = hidden_command(binary)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("failed to run viadns: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    } else {
+        Err(summarize_error(&String::from_utf8_lossy(&output.stderr)))
     }
 }
 
