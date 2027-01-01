@@ -319,6 +319,17 @@ impl DaemonController {
         self.run_command(&args)
     }
 
+    pub fn open_star_page(&self) -> Result<String, String> {
+        self.run_command(&["star"])
+    }
+
+    /// Counts a start that made blocked sites open. True at most once, also across updates.
+    #[cfg(target_os = "windows")]
+    pub fn is_star_question_due(&self) -> bool {
+        self.run_command(&["star", "--count-success"])
+            .is_ok_and(|answer| answer == "ask")
+    }
+
     fn run_command(&self, args: &[&str]) -> Result<String, String> {
         let output = hidden_command(&self.binary)
             .args(args)

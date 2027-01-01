@@ -79,6 +79,7 @@ fn main() {
     let check_item = MenuItem::new(CHECK_SITE_LABEL, true, None);
     let doctor_item = MenuItem::new("Run Doctor", true, None);
     let report_item = MenuItem::new("Report a Problem", true, None);
+    let star_item = MenuItem::new("Star on GitHub", true, None);
     let mut excluded_menu = ExcludedMenu::new(&controller);
     let update_item = MenuItem::new("Check for Updates", true, None);
     let restore_item = MenuItem::new("Restore System Proxy", true, None);
@@ -100,6 +101,7 @@ fn main() {
     menu.append(&report_item).expect("append report");
     menu.append(&update_item).expect("append update");
     menu.append(&restore_item).expect("append restore");
+    menu.append(&star_item).expect("append star");
     menu.append(&PredefinedMenuItem::separator())
         .expect("append sep");
     menu.append(&quit_item).expect("append quit");
@@ -135,6 +137,8 @@ fn main() {
     let mut report_answer: Option<PendingReport> = None;
     #[cfg(target_os = "windows")]
     let mut site_result: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
+    #[cfg(target_os = "windows")]
+    let mut star_answer: Option<std::sync::mpsc::Receiver<bool>> = None;
     // Asked once per version, so choosing No stays quiet until ViaDNS is opened again.
     #[cfg(target_os = "windows")]
     let mut asked_version: Option<String> = None;
@@ -193,6 +197,10 @@ fn main() {
                     ),
                 }
                 excluded_menu.refresh(&controller);
+                continue;
+            }
+            if menu_event.id == *star_item.id() {
+                let _ = controller.open_star_page();
                 continue;
             }
             if menu_event.id == *report_item.id() {
@@ -440,6 +448,22 @@ fn main() {
             let text = format!("viadns — {}", protection.describe());
             let _ = tray.set_tooltip(Some(&text));
             status_item.set_text(text);
+            // Never on top of the question about an update.
+            #[cfg(target_os = "windows")]
+            if protection == Protection::Protected
+                && update_available.is_none()
+                && controller.is_star_question_due()
+            {
+                star_answer = Some(prompts::ask_star());
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        if let Some(Ok(accepted)) = star_answer.as_ref().map(|answer| answer.try_recv()) {
+            star_answer = None;
+            if accepted {
+                let _ = controller.open_star_page();
+            }
         }
 
         if restart_at.is_some_and(|at| Instant::now() >= at) {

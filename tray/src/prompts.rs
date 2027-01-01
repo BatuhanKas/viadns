@@ -31,6 +31,17 @@ pub fn ask_update(version: &str) -> Receiver<bool> {
     )
 }
 
+/// Sends whether the user wants to open the GitHub page.
+pub fn ask_star() -> Receiver<bool> {
+    ask(
+        "Enjoying ViaDNS?\n\nIt is free and open source. A star on GitHub helps other people find \
+         it.\n\nDo you want to open the GitHub page? ViaDNS will not ask this again."
+            .to_string(),
+        MB_YESNO,
+        |choice| choice == IDYES,
+    )
+}
+
 pub enum ReportChoice {
     OpenPage,
     Copy,
