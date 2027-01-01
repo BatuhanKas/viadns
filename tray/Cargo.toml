@@ -1,6 +1,6 @@
 [package]
 name = "viadns-tray"
-version = "1.2.9"
+version = "1.2.10"
 edition = "2021"
 description = "Lightweight cross-platform system tray controller for viadns"
 
