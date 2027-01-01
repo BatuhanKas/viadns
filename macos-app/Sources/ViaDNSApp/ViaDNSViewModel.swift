@@ -2,6 +2,25 @@ import AppKit
 import Foundation
 import SwiftUI
 
+/// What `viadns verify` found out, as opposed to viadns merely running.
+enum Protection: String {
+    case checking, protected, blocked, offline, unknown
+
+    var description: String {
+        switch self {
+        case .checking: "On, checking that blocked sites open…"
+        case .protected: "Protected, blocked sites open"
+        case .blocked: "On, but blocked sites do not open"
+        case .offline: "On, but there is no internet"
+        case .unknown: "Encrypted DoH & DPI bypass active"
+        }
+    }
+
+    var needsAttention: Bool {
+        self == .blocked || self == .offline
+    }
+}
+
 enum AppTab: String, CaseIterable, Identifiable {
     case control = "Control"
     case settings = "Settings"
@@ -15,6 +34,7 @@ enum AppTab: String, CaseIterable, Identifiable {
 final class ViaDNSViewModel: ObservableObject {
     @Published var selectedTab: AppTab = .control
     @Published var isRunning = false
+    @Published var protection = Protection.checking
     @Published var isBusy = false
     @Published var isServiceInstalled = false
     @Published var serviceStatusText = "Not installed"
@@ -162,10 +182,24 @@ final class ViaDNSViewModel: ObservableObject {
             outputPipe = pipe
             controlPipe = control
             isRunning = true
+            verifyProtection(of: process, binary: binary)
             appendLogs(["[app] started: \(binary.lastPathComponent) \(buildDaemonArgs().joined(separator: " "))"])
         } catch {
             pipe.fileHandleForReading.readabilityHandler = nil
             lastError = "Failed to start viadns: \(error.localizedDescription)"
+        }
+    }
+
+    private func verifyProtection(of process: Process, binary: URL) {
+        protection = .checking
+        Task.detached {
+            let output = Self.executeSync(binary: binary, args: ["verify"])
+            let word = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            await MainActor.run { [weak self] in
+                // Another viadns may have been started in the meantime.
+                guard let self, self.daemonProcess === process else { return }
+                self.protection = Protection(rawValue: word) ?? .unknown
+            }
         }
     }
 

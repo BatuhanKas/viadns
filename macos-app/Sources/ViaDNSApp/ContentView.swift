@@ -62,11 +62,13 @@ struct ContentView: View {
                 }
                 Text(
                     model.isRunning
-                        ? "Encrypted DoH & DPI bypass active"
+                        ? model.protection.description
                         : "Ready to protect your connection"
                 )
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(
+                    model.isRunning && model.protection.needsAttention ? .orange : .secondary
+                )
             }
 
             Spacer()
@@ -188,7 +190,7 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("System HTTPS Proxy")
                                 .font(.subheadline.weight(.medium))
-                            Text("Auto-configure & restore macOS Wi-Fi proxy")
+                            Text("Auto-configure & restore the macOS proxy")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -471,7 +473,7 @@ struct ContentView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             } else {
-                Text(model.isRunning ? "Protected via DoH + TLS split" : "Idle")
+                Text(model.isRunning ? "Running" : "Idle")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
