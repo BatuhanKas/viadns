@@ -21,7 +21,7 @@ use tao::event_loop::{ControlFlow, EventLoop};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
-use crate::daemon::{DaemonController, UpdateCheck};
+use crate::daemon::{DaemonController, Protection, UpdateCheck};
 use crate::excluded_menu::ExcludedMenu;
 use crate::icon::TrayIcons;
 
@@ -115,6 +115,9 @@ fn main() {
     let event_loop = EventLoop::new();
     let mut was_running = false;
     let mut last_poll = Instant::now();
+    // Set once the check for the current viadns process has started.
+    let mut is_verified = false;
+    let mut protection_rx: Option<std::sync::mpsc::Receiver<Protection>> = None;
     let mut restart_at: Option<Instant> = None;
     let mut last_restart: Option<Instant> = None;
     let mut update_rx = Some(controller.spawn_update_check(true));
@@ -239,6 +242,7 @@ fn main() {
                     }
                     controller.start()
                 };
+                is_verified = false;
                 was_running = controller.is_running();
                 sync_ui(was_running, &tray, &icons, &status_item, &toggle_item);
                 if let Err(err) = result {
@@ -250,6 +254,7 @@ fn main() {
                     controller.shut_down();
                     let _ = controller.start();
                 }
+                is_verified = false;
                 let running = controller.is_running();
                 was_running = running;
                 sync_ui(running, &tray, &icons, &status_item, &toggle_item);
@@ -381,6 +386,7 @@ fn main() {
                     return;
                 }
                 Err(err) => {
+                    is_verified = false;
                     was_running = controller.is_running();
                     sync_ui(was_running, &tray, &icons, &status_item, &toggle_item);
                     show_error(&err, &tray, &status_item);
@@ -396,6 +402,13 @@ fn main() {
         if last_poll.elapsed() >= Duration::from_millis(500) {
             last_poll = Instant::now();
             let running = controller.is_running();
+            if !running {
+                is_verified = false;
+                protection_rx = None;
+            } else if !is_verified {
+                is_verified = true;
+                protection_rx = Some(controller.spawn_verify());
+            }
             if running != was_running {
                 was_running = running;
                 sync_ui(running, &tray, &icons, &status_item, &toggle_item);
@@ -420,6 +433,13 @@ fn main() {
                     }
                 }
             }
+        }
+
+        if let Some(Ok(protection)) = protection_rx.as_ref().map(|result| result.try_recv()) {
+            protection_rx = None;
+            let text = format!("viadns — {}", protection.describe());
+            let _ = tray.set_tooltip(Some(&text));
+            status_item.set_text(text);
         }
 
         if restart_at.is_some_and(|at| Instant::now() >= at) {
@@ -465,8 +485,8 @@ fn sync_ui(
 ) {
     if running {
         let _ = tray.set_icon(Some(icons.active.clone()));
-        let _ = tray.set_tooltip(Some("viadns — Protected"));
-        status_item.set_text("viadns — Protected");
+        let _ = tray.set_tooltip(Some("viadns — On, checking…"));
+        status_item.set_text("viadns — On, checking…");
         toggle_item.set_text("Stop");
     } else {
         let _ = tray.set_icon(Some(icons.inactive.clone()));

@@ -32,6 +32,26 @@ pub enum UpdateCheck {
     Failed,
 }
 
+/// What `viadns verify` found out, as opposed to viadns merely running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protection {
+    Protected,
+    Blocked,
+    Offline,
+    Unknown,
+}
+
+impl Protection {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Protected => "Protected",
+            Self::Blocked => "On, but blocked sites do not open",
+            Self::Offline => "On, but there is no internet",
+            Self::Unknown => "On",
+        }
+    }
+}
+
 pub struct DaemonController {
     binary: PathBuf,
     child: Option<Child>,
@@ -263,6 +283,22 @@ impl DaemonController {
         }
     }
 
+    pub fn spawn_verify(&self) -> std::sync::mpsc::Receiver<Protection> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let binary = self.binary.clone();
+        std::thread::spawn(move || {
+            let result = hidden_command(&binary)
+                .arg("verify")
+                .stdin(Stdio::null())
+                .output()
+                .map_or(Protection::Unknown, |out| {
+                    parse_protection(&String::from_utf8_lossy(&out.stdout))
+                });
+            let _ = tx.send(result);
+        });
+        rx
+    }
+
     pub fn excluded_sites(&self) -> Vec<String> {
         self.run_command(&["exclude", "list"])
             .map(|sites| sites.lines().map(ToOwned::to_owned).collect())
@@ -446,6 +482,15 @@ Exec=\"{}\" --autostart{selective}\n\
 Terminal=false\n",
         exe.display()
     )
+}
+
+fn parse_protection(stdout: &str) -> Protection {
+    match stdout.trim() {
+        "protected" => Protection::Protected,
+        "blocked" => Protection::Blocked,
+        "offline" => Protection::Offline,
+        _ => Protection::Unknown,
+    }
 }
 
 fn parse_update_check(stdout: &str) -> UpdateCheck {
