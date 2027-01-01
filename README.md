@@ -158,6 +158,9 @@ Yes. On Windows, copy its address and choose Excluded Sites → Exclude Copied S
 **How do I report a problem?**
 Choose Report a Problem in the app. You see the whole report before anything is sent.
 
+**I used GoodbyeDPI, Zapret, or SplitWire-Turkey before. Is that a problem?**
+Yes, two bypass programs get in each other's way, even if only parts of one are left. On Windows, ViaDNS finds them when it starts and offers to remove them.
+
 **Another program already uses port 8080. Is that a problem?**
 No. ViaDNS moves to a free port and tells the system about it.
 
