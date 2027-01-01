@@ -156,7 +156,7 @@ ViaDNS gets past DNS and SNI (DPI) blocks. It tries several ways and keeps the o
 A VPN app or extension, or a proxy extension, keeps the browser from using ViaDNS. Turn it off and restart the browser.
 
 **Is it safe to use with games like VALORANT and CS2?**
-ViaDNS has no driver and does not touch games. It also leaves all Riot Games and Steam addresses alone, so they connect as if ViaDNS were off. Only the publishers decide about bans, so nobody can promise more than that. If you want to be completely sure, quit ViaDNS while you play. Tools with the WinDivert driver, such as GoodbyeDPI and Zapret, are known to conflict with anti-cheat software. Remove them and restart your computer.
+ViaDNS has no driver and does not touch games. It also leaves all Riot Games, Steam, and FACEIT addresses alone, so they connect as if ViaDNS were off. Only the publishers decide about bans, so nobody can promise more than that. If you want to be completely sure, quit ViaDNS while you play. Tools with the WinDivert driver, such as GoodbyeDPI and Zapret, are known to conflict with anti-cheat software. Remove them and restart your computer.
 
 **Can I keep a site out of ViaDNS?**
 Yes. On Windows, copy its address and choose Excluded Sites → Exclude Copied Site. On macOS, add it in Settings. On Linux, use `viadns exclude add`. The site then connects as if ViaDNS were off.

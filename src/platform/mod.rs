@@ -447,7 +447,7 @@ mod tests {
             assert_eq!(win_proxy::remove_exceptions(own), own);
         }
         let (_, of_version_1_2_14) = win_proxy::add_exceptions("")
-            .split_once("counter-strike.net;*.counter-strike.net;")
+            .split_once("faceit-cdn.net;*.faceit-cdn.net;")
             .map(|(games, store)| (games.to_string(), format!("<local>;{store}")))
             .unwrap();
         assert_eq!(win_proxy::remove_exceptions(&of_version_1_2_14), "<local>");

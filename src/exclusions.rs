@@ -11,9 +11,9 @@ use crate::site_check::parse_host;
 
 const FILE_NAME: &str = "excluded-sites.txt";
 
-/// Riot Games and Valve. Their games have anti-cheat software, so nothing about their connections
+/// Riot Games, Valve, and FACEIT. Their games have anti-cheat software, so nothing about their connections
 /// may look different because of viadns.
-pub const GAME_DOMAINS: [&str; 20] = [
+pub const GAME_DOMAINS: [&str; 22] = [
     "riotgames.com",
     "riotcdn.net",
     "rgpub.io",
@@ -34,6 +34,8 @@ pub const GAME_DOMAINS: [&str; 20] = [
     "valvesoftware.com",
     "valve.net",
     "counter-strike.net",
+    "faceit.com",
+    "faceit-cdn.net",
 ];
 
 /// Includes subdomains. Reads the file every time, so changes apply without restarting viadns.
@@ -148,7 +150,7 @@ mod tests {
         for host in [
             "auth.riotgames.com",
             "S.team.",
-            "cache1-fra1.steamcontent.com",
+            "anticheat-client.faceit-cdn.net",
         ] {
             assert!(contains(host), "{host}");
         }
