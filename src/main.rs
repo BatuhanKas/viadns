@@ -5,6 +5,7 @@ mod control;
 mod diagnostics;
 mod dpi;
 mod exclusions;
+mod methods;
 mod platform;
 mod proxy;
 mod recovery;
@@ -126,6 +127,11 @@ enum Commands {
         /// Address of the site, such as example.com or a full URL
         site: String,
     },
+    /// Find out which bypass methods work on this network
+    Methods {
+        /// Site to test instead of Discord
+        site: Option<String>,
+    },
     /// Check that usually blocked sites open through the running viadns
     Verify,
     /// Manage sites that viadns leaves alone
@@ -204,6 +210,7 @@ async fn main() -> Result<()> {
             Commands::Check { .. }
             | Commands::Exclude { .. }
             | Commands::Report { .. }
+            | Commands::Methods { .. }
             | Commands::Star { .. }
             | Commands::Verify,
         ) => "off",
@@ -448,6 +455,7 @@ async fn handle_command(cmd: Commands, upstreams: &[String], dpi_chunk_size: usi
             }
             Ok(())
         }
+        Commands::Methods { site } => methods::run(site.as_deref(), upstreams).await,
         Commands::Verify => verify::run().await,
         Commands::Star { count_success } => {
             if count_success {
